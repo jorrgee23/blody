@@ -30,8 +30,17 @@ pub enum Msg {
     TogglePlay
     NextTrack
     PrevTrack
+    TrackFinished
+    ToggleShuffle
+    ToggleRepeat
+    ToggleMute
+    ToggleShortcuts
+    CloseOverlay
+    SeekRelative { delta_sec: i64 }
+    SeekPercent { pct: u64 }
     VolumeUp
     VolumeDown
+    SetVolumePct { pct: u64 }
     ToggleLike { track: SavedTrack }
     SetNewPlaylistName { text: str }
     CreatePlaylist
@@ -40,6 +49,7 @@ pub enum Msg {
     SearchAlbumsDone { albums: Vec<SavedAlbum> }
     SearchFailed { detail: str }
     PlayerUpdate { playing: bool, status: str }
+    ProgressUpdate { elapsed_ms: u64, duration_ms: u64 }
 }
 
 pub struct SavedAlbum {
@@ -75,12 +85,21 @@ pub struct State {
     pub now_playing: Option<SavedTrack> = .None
     pub playing: bool = false
     pub player_status: str = "Ready — search any song to play"
+    pub elapsed_ms: u64 = 0
+    pub duration_ms: u64 = 0
+    pub shuffle: bool = false
+    pub repeat: bool = false
+    pub muted: bool = false
     pub volume: f32 = 0.85
+    pub prev_volume: f32 = 0.85
+    pub show_shortcuts: bool = false
+    pub shuffle_seed: u64 = 1337
     // Outgoing commands for worker threads (drained by main loop)
     pub pending_search: Option<(str, SearchKind)> = .None
     pub pending_play: Option<SavedTrack> = .None
     pub pending_toggle_pause: bool = false
     pub pending_volume: Option<f32> = .None
+    pub pending_seek_ms: Option<u64> = .None
     pub library_dirty: bool = false
 }
 
@@ -94,6 +113,42 @@ pub fn format_duration(sec: u64) -> str {
         "$m:0$s"
     } else {
         "$m:$s"
+    }
+}
+
+pub fn format_ms(ms: u64) -> str {
+    let sec = ms / 1000
+    let m = sec / 60
+    let s = sec % 60
+    if s < 10 {
+        "$m:0$s"
+    } else {
+        "$m:$s"
+    }
+}
+
+fn start_track(mut s: State, move track: SavedTrack) {
+    s.library.record_recent(track)
+    s.library_dirty = true
+    s.elapsed_ms = 0
+    s.duration_ms = track.duration_sec * 1000
+    s.now_playing = .Some(track.clone())
+    s.playing = true
+    s.player_status = "Buffering ${track.title}..."
+    s.pending_play = .Some(move track)
+}
+
+fn next_queue_index(mut s: State) -> u64 {
+    let n = s.queue.len()
+    if n <= 1 {
+        return 0
+    }
+    if s.shuffle {
+        s.shuffle_seed = s.shuffle_seed * 6364136223846793005 + 1442695040888963407
+        let cand = (s.shuffle_seed >> 16) % n
+        if cand == s.queue_index { (cand + 1) % n } else { cand }
+    } else {
+        (s.queue_index + 1) % n
     }
 }
 
@@ -132,7 +187,6 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.pending_search = .Some((move query, .Songs))
         }
         Msg.PlayTrack { track } => {
-            // Update queue from current view if needed
             if s.page is .Liked {
                 s.queue = s.library.liked.clone()
             } else if s.page is .Search {
@@ -150,12 +204,7 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                     break
                 }
             }
-            s.library.record_recent(track)
-            s.library_dirty = true
-            s.now_playing = .Some(track.clone())
-            s.playing = true
-            s.player_status = "Buffering ${track.title}..."
-            s.pending_play = .Some(move track)
+            start_track(mut s, move track)
         }
         Msg.TogglePlay => {
             if s.now_playing.is_some() {
@@ -166,15 +215,10 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         }
         Msg.NextTrack => {
             if s.queue.len() > 0 {
-                let next_i = (s.queue_index + 1) % s.queue.len()
+                let next_i = next_queue_index(mut s)
                 s.queue_index = next_i
                 let track = s.queue[next_i].clone()
-                s.library.record_recent(track)
-                s.library_dirty = true
-                s.now_playing = .Some(track.clone())
-                s.playing = true
-                s.player_status = "Buffering ${track.title}..."
-                s.pending_play = .Some(move track)
+                start_track(mut s, move track)
             }
         }
         Msg.PrevTrack => {
@@ -182,22 +226,71 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 let prev_i = if s.queue_index == 0 { s.queue.len() - 1 } else { s.queue_index - 1 }
                 s.queue_index = prev_i
                 let track = s.queue[prev_i].clone()
-                s.library.record_recent(track)
-                s.library_dirty = true
-                s.now_playing = .Some(track.clone())
-                s.playing = true
-                s.player_status = "Buffering ${track.title}..."
-                s.pending_play = .Some(move track)
+                start_track(mut s, move track)
+            }
+        }
+        Msg.TrackFinished => {
+            if s.repeat {
+                if s.now_playing is .Some(t) {
+                    start_track(mut s, t.clone())
+                }
+            } else if s.queue.len() > 1 {
+                let next_i = next_queue_index(mut s)
+                s.queue_index = next_i
+                let track = s.queue[next_i].clone()
+                start_track(mut s, move track)
+            } else {
+                s.playing = false
+                s.player_status = "Finished"
+            }
+        }
+        Msg.ToggleShuffle => s.shuffle = !s.shuffle
+        Msg.ToggleRepeat => s.repeat = !s.repeat
+        Msg.ToggleMute => {
+            if s.muted {
+                s.muted = false
+                s.volume = if s.prev_volume > 0.01 { s.prev_volume } else { 0.7 }
+            } else {
+                s.muted = true
+                s.prev_volume = s.volume
+                s.volume = 0.0
+            }
+            s.pending_volume = .Some(s.volume)
+        }
+        Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
+        Msg.CloseOverlay => s.show_shortcuts = false
+        Msg.SeekRelative { delta_sec } => {
+            if s.now_playing.is_some() && s.duration_ms > 0 {
+                let cur = s.elapsed_ms.to_i64()
+                let next_raw = cur + delta_sec * 1000
+                let clamped = if next_raw < 0 { 0u64 } else if next_raw.to_u64() > s.duration_ms { s.duration_ms } else { next_raw.to_u64() }
+                s.elapsed_ms = clamped
+                s.pending_seek_ms = .Some(clamped)
+            }
+        }
+        Msg.SeekPercent { pct } => {
+            if s.now_playing.is_some() && s.duration_ms > 0 {
+                let clamped_pct = if pct > 100 { 100u64 } else { pct }
+                let target = (s.duration_ms * clamped_pct) / 100
+                s.elapsed_ms = target
+                s.pending_seek_ms = .Some(target)
             }
         }
         Msg.VolumeUp => {
+            s.muted = false
             let v = s.volume + 0.1
             s.volume = if v > 1.0 { 1.0 } else { v }
             s.pending_volume = .Some(s.volume)
         }
         Msg.VolumeDown => {
             let v = s.volume - 0.1
-            s.volume = if v < 0.0 { 0.0 } else { v }
+            s.volume = if v <= 0.01 { s.muted = true; 0.0 } else { v }
+            s.pending_volume = .Some(s.volume)
+        }
+        Msg.SetVolumePct { pct } => {
+            let clamped = if pct > 100 { 100u64 } else { pct }
+            s.volume = clamped.to_f32() / 100.0
+            s.muted = clamped == 0
             s.pending_volume = .Some(s.volume)
         }
         Msg.ToggleLike { track } => {
@@ -236,6 +329,12 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         Msg.PlayerUpdate { playing, status } => {
             s.playing = playing
             s.player_status = move status
+        }
+        Msg.ProgressUpdate { elapsed_ms, duration_ms } => {
+            s.elapsed_ms = elapsed_ms
+            if duration_ms > 0 {
+                s.duration_ms = duration_ms
+            }
         }
     }
 }

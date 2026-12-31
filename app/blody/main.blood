@@ -10,6 +10,7 @@ enum PlayerCmd {
     Play { track: SavedTrack }
     TogglePause
     SetVolume { vol: f32 }
+    Seek { target_ms: u64 }
     Quit
 }
 
@@ -91,6 +92,7 @@ fn player_worker(
                     if paused { sp.pause() } else { sp.resume() }
                 }
             }
+            PlayerCmd.Seek { target_ms: _ } => {}
             PlayerCmd.Play { track } => {
                 paused = false
                 let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Resolving stream..." })
@@ -102,6 +104,8 @@ fn player_worker(
                         continue
                     }
                 }
+
+                let total_ms = if stream.duration_sec > 0 { stream.duration_sec * 1000 } else { track.duration_sec * 1000 }
 
                 if speaker_opt is .Some(sp) {
                     let dec_res = try { sound.OpusDecoder.open()? }
@@ -117,11 +121,14 @@ fn player_worker(
                     sp.flush()
                     sp.set_volume(cur_vol)
                     sp.resume()
-                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Playing (Opus ${stream.bitrate / 1000} kbps)" })
+                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Opus ${stream.bitrate / 1000} kbps" })
+                    let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: 0, duration_ms: total_ms })
 
                     let demux = sound.WebmDemuxer.new()
                     let pcm: Vec<f32> = Vec.filled(5760 * 2, 0.0)
                     let offset: u64 = 0
+                    let base_ms: u64 = 0
+                    let last_report_ms: u64 = 0
                     let chunk_size: u64 = 262144
                     let aborted = false
 
@@ -144,6 +151,7 @@ fn player_worker(
                         offset += chunk.len()
                         demux.push(chunk)
 
+                        let sought = false
                         while demux.next_packet() is .Some(pkt) {
                             let frames = dec.decode(pkt, mut pcm.items.slice_mut(0, pcm.len()))
                             if frames == 0 {
@@ -166,6 +174,19 @@ fn player_worker(
                                             paused = !paused
                                             if paused { sp.pause() } else { sp.resume() }
                                         }
+                                        PlayerCmd.Seek { target_ms } => {
+                                            if stream.content_length > 0 && total_ms > 0 {
+                                                let clamped = if target_ms > total_ms { total_ms } else { target_ms }
+                                                offset = (stream.content_length * clamped) / total_ms
+                                                base_ms = clamped
+                                                last_report_ms = 0
+                                                sp.flush()
+                                                demux = sound.WebmDemuxer.new()
+                                                let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: clamped, duration_ms: total_ms })
+                                                sought = true
+                                                break
+                                            }
+                                        }
                                         PlayerCmd.Play { track: next_t } => {
                                             let _ = cmds.try_send(PlayerCmd.Play { track: move next_t })
                                             aborted = true
@@ -173,25 +194,71 @@ fn player_worker(
                                         }
                                     }
                                 }
-                                if aborted { break }
+                                if aborted || sought { break }
                                 if paused {
                                     std.sys.Clock.sleep(std.time.millis(30))
                                     continue
                                 }
                                 let wrote = sp.write(pcm[sent..sample_count])
                                 if wrote == 0 {
+                                    let heard = sp.heard_ms()
+                                    if heard >= last_report_ms + 250 || last_report_ms == 0 {
+                                        last_report_ms = heard
+                                        let cur_ms = base_ms + heard
+                                        let shown = if total_ms > 0 && cur_ms > total_ms { total_ms } else { cur_ms }
+                                        let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: shown, duration_ms: total_ms })
+                                    }
                                     std.sys.Clock.sleep(std.time.millis(12))
                                 } else {
                                     sent += wrote * 2
                                 }
                             }
-                            if aborted { break }
+                            if aborted || sought { break }
                         }
                         if aborted { break }
                     }
                     if !aborted {
-                        let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Finished" })
+                        let _ = events.try_send(Msg.TrackFinished)
                     }
+                }
+            }
+        }
+    }
+}
+
+fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<str>) {
+    if s.now_playing is .Some(np) {
+        covers.queue_missing(np.thumb_url, req_ch)
+    }
+    match s.page {
+        Page.Home => {
+            for i in 0..s.library.recent.len() {
+                covers.queue_missing(s.library.recent[i].thumb_url, req_ch)
+            }
+        }
+        Page.Search => {
+            for i in 0..s.song_results.len() {
+                covers.queue_missing(s.song_results[i].thumb_url, req_ch)
+            }
+            for i in 0..s.album_results.len() {
+                covers.queue_missing(s.album_results[i].thumb_url, req_ch)
+            }
+        }
+        Page.Liked => {
+            for i in 0..s.library.liked.len() {
+                covers.queue_missing(s.library.liked[i].thumb_url, req_ch)
+            }
+        }
+        Page.Albums => {
+            for i in 0..s.album_results.len() {
+                covers.queue_missing(s.album_results[i].thumb_url, req_ch)
+            }
+        }
+        Page.Playlist { index } => {
+            if index < s.library.playlists.len() {
+                let pl = s.library.playlists[index]
+                for i in 0..pl.tracks.len() {
+                    covers.queue_missing(pl.tracks[i].thumb_url, req_ch)
                 }
             }
         }
@@ -212,13 +279,19 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move player_ch)
         let ui_events: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move ui_events)
+        let cover_reqs: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move cover_reqs)
+        let cover_ready: std.sync.Channel<CoverReady> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move cover_ready)
 
         let init_lib = load_library()
         let state = State { library: move init_lib }
+        let covers = Covers.new()
 
         scope {
             let t_search = fork { search_worker(search_ch, ui_events) }
             let t_player = fork { player_worker(player_ch, ui_events) }
+            let t_covers = fork { cover_worker(cover_reqs, cover_ready) }
 
             let runner = ui.app.Runner.open<ui.app.Main, Msg>()
             defer runner.close()
@@ -229,6 +302,21 @@ pub fn main() -> u8 {
                     on(mut state, move ev, mut ui.Cmds.new<Msg>())
                     runner.invalidate(ui.app.MAIN)
                 }
+
+                // Upload freshly decoded cover art images to the GPU window
+                while cover_ready.try_recv() is .Ok(cov) {
+                    let uploaded = ui.ImageId.none()
+                    let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                        uploaded = w.upload_image(cov.pixels, cov.w.to_u64(), cov.h.to_u64())
+                    }
+                    if uploaded != ui.ImageId.none() {
+                        covers.put(cov.url, uploaded)
+                        runner.invalidate(ui.app.MAIN)
+                    }
+                }
+
+                // Queue any missing cover art for visible tracks/albums
+                queue_visible_covers(state, mut covers, cover_reqs)
 
                 // Dispatch outgoing intents to workers
                 if std.mem.take(mut state.pending_search) is .Some((q, kind)) {
@@ -247,6 +335,9 @@ pub fn main() -> u8 {
                 if std.mem.take(mut state.pending_volume) is .Some(vol) {
                     let _ = player_ch.try_send(PlayerCmd.SetVolume { vol })
                 }
+                if std.mem.take(mut state.pending_seek_ms) is .Some(target_ms) {
+                    let _ = player_ch.try_send(PlayerCmd.Seek { target_ms })
+                }
                 if state.library_dirty {
                     state.library_dirty = false
                     save_library(state.library)
@@ -255,10 +346,10 @@ pub fn main() -> u8 {
                 let alive = runner.next(
                     mut state,
                     { _s, mut sh =>
-                        sh.window(ui.app.MAIN, "Blody", 1180.0, 760.0)
+                        sh.window(ui.app.MAIN, "Blody", 1220.0, 780.0)
                         sh.every("pump", std.time.millis(50), Msg.Tick)
                     },
-                    { _wid, s, mut v => draw(s, mut v) },
+                    { _wid, s, mut v => draw(s, covers, mut v) },
                     { mut s, move m, mut cmds => on(mut s, move m, mut cmds) },
                 )
                 if !alive { break }
@@ -266,8 +357,10 @@ pub fn main() -> u8 {
 
             let _ = search_ch.try_send(SearchJob.Quit)
             let _ = player_ch.try_send(PlayerCmd.Quit)
+            let _ = cover_reqs.try_send("")
             let _ = t_search.join()
             let _ = t_player.join()
+            let _ = t_covers.join()
         }
     }
     0

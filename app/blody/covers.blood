@@ -1,0 +1,71 @@
+namespace blody
+
+pub struct CoverReady {
+    pub url: str
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+}
+
+pub struct Covers {
+    pub ids: Map<str, ui.ImageId> = Map.new()
+    pub requested: Set<str> = Set.new()
+}
+
+pub fn Covers.new() -> Covers {
+    Covers {}
+}
+
+pub fn Covers.get(c: Covers, url: str) -> ui.ImageId {
+    if url.is_empty() {
+        return ui.ImageId.none()
+    }
+    if c.ids.lookup(url) is .Some(id) {
+        return id
+    }
+    ui.ImageId.none()
+}
+
+pub fn Covers.put(mut c: Covers, url: str, id: ui.ImageId) {
+    c.ids.insert(url.clone(), id)
+}
+
+pub fn Covers.queue_missing(mut c: Covers, url: str, ch: std.sync.Channel<str>) {
+    if url.is_empty() {
+        return
+    }
+    if c.requested.contains(url) {
+        return
+    }
+    let _ = c.requested.insert(url.clone())
+    let _ = ch.try_send(url.clone())
+}
+
+pub fn cover_worker(
+    reqs: std.sync.Channel<str>,
+    ready: std.sync.Channel<CoverReady>,
+) needs { http.Client } {
+    loop {
+        let url = reqs.recv() catch { _ => break }
+        if url.is_empty() {
+            break
+        }
+        let req0 = http.ClientRequest.get(url)
+            .with_max_response_bytes(4 * 1024 * 1024)
+        let req = req0.with_header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36") catch { _ => continue }
+        let resp = http.Client.execute(req) catch { _ => continue }
+        if !resp.is_ok() {
+            continue
+        }
+        let raw = resp.bytes()
+        let decoded = image.decode(raw, image.Caps {}) catch { _ => continue }
+        if decoded.w > 0 && decoded.h > 0 {
+            let _ = ready.try_send(CoverReady {
+                url: move url
+                w: decoded.w
+                h: decoded.h
+                pixels: move decoded.pixels
+            })
+        }
+    }
+}
