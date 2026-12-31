@@ -1,0 +1,29 @@
+namespace sound
+
+test "WebmDemuxer extracts Opus packets across chunk boundaries" {
+    // Minimal synthetic WebM:
+    // Segment (0x18538067, unknown size 0x01FFFFFFFFFFFFFF)
+    //   Cluster (0x1F43B675, unknown size 0x01FFFFFFFFFFFFFF)
+    //     Timecode (0xE7, size 1 = 0x81, value 0x00)
+    //     SimpleBlock (0xA3, size 7 = 0x87): track=0x81, tc=0x0000, flags=0x80, opus=[0xFC, 0x11, 0x22]
+    let stream: Vec<u8> = [
+        0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xE7, 0x81, 0x00,
+        0xA3, 0x87, 0x81, 0x00, 0x00, 0x80, 0xFC, 0x11, 0x22,
+    ]
+    let d = WebmDemuxer.new()
+    // Feed in 2 split chunks to test streaming reassembly
+    d.push(stream.slice(0, 30))
+    assert(d.next_packet().is_none())
+    d.push(stream.slice(30, stream.len()))
+    let pkt = d.next_packet()
+    assert(pkt.is_some())
+    if pkt is .Some(p) {
+        assert(p.len() == 3)
+        assert(p[0] == 0xFC)
+        assert(p[1] == 0x11)
+        assert(p[2] == 0x22)
+    }
+    assert(d.next_packet().is_none())
+}

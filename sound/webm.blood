@@ -1,0 +1,162 @@
+namespace sound
+
+/// Streaming WebM / Matroska (EBML) demuxer that extracts raw Opus packets
+/// from `SimpleBlock` (0xA3) and `Block` (0xA1) elements inside `Segment` / `Cluster`.
+pub struct WebmDemuxer {
+    priv buf: Vec<u8> = []
+    priv pos: u64 = 0
+    priv skip_rem: u64 = 0
+}
+
+pub fn WebmDemuxer.new() -> WebmDemuxer {
+    WebmDemuxer {}
+}
+
+pub fn WebmDemuxer.push(mut d: WebmDemuxer, chunk: [u8]) {
+    if d.pos > 0 && (d.pos >= 32768 || d.pos == d.buf.len()) {
+        if d.pos >= d.buf.len() {
+            d.buf.clear()
+            d.pos = 0
+        } else {
+            let tail = d.buf.slice(d.pos, d.buf.len())
+            d.buf = move tail
+            d.pos = 0
+        }
+    }
+    for i in 0..chunk.len() {
+        d.buf.push(chunk[i])
+    }
+}
+
+/// Read an EBML element ID (keeping the leading marker bit) -> Option<(id, byte_len)>.
+fn read_ebml_id(data: [u8], pos: u64) -> Option<(u32, u64)> {
+    if pos >= data.len() {
+        return .None
+    }
+    let first = data[pos]
+    if first == 0 {
+        return .None
+    }
+    let len: u64 = if (first & 0x80) != 0 {
+        1
+    } else if (first & 0x40) != 0 {
+        2
+    } else if (first & 0x20) != 0 {
+        3
+    } else if (first & 0x10) != 0 {
+        4
+    } else {
+        return .None
+    }
+    if pos + len > data.len() {
+        return .None
+    }
+    let val: u32 = 0
+    for i in 0..len {
+        val = (val << 8) | data[pos + i].to_u32()
+    }
+    .Some((val, len))
+}
+
+/// Read an EBML VINT size (stripping the leading marker bit) -> Option<(size, byte_len, unknown_size)>.
+fn read_ebml_size(data: [u8], pos: u64) -> Option<(u64, u64, bool)> {
+    if pos >= data.len() {
+        return .None
+    }
+    let first = data[pos]
+    if first == 0 {
+        return .None
+    }
+    let len: u64 = 1
+    let mask: u8 = 0x80
+    while len <= 8 && (first & mask) == 0 {
+        mask = mask >> 1
+        len += 1
+    }
+    if len > 8 || pos + len > data.len() {
+        return .None
+    }
+    let val: u64 = (first & (mask - 1)).to_u64()
+    let all_ones: u64 = (mask - 1).to_u64()
+    for i in 1..len {
+        val = (val << 8) | data[pos + i].to_u64()
+        all_ones = (all_ones << 8) | 0xFF
+    }
+    let unknown = val == all_ones
+    .Some((val, len, unknown))
+}
+
+/// Extracts the next raw Opus packet from the buffered WebM bytes, or `.None` if more bytes are needed.
+pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
+    loop {
+        if d.skip_rem > 0 {
+            let avail = d.buf.len() - d.pos
+            if avail == 0 {
+                return .None
+            }
+            if avail < d.skip_rem {
+                d.skip_rem -= avail
+                d.pos = d.buf.len()
+                return .None
+            }
+            d.pos += d.skip_rem
+            d.skip_rem = 0
+        }
+
+        let avail = d.buf.len() - d.pos
+        if avail < 2 {
+            return .None
+        }
+
+        // Resync on stray 0x00 padding bytes
+        if d.buf[d.pos] == 0 {
+            d.pos += 1
+            continue
+        }
+
+        let .Some((id, id_len)) = read_ebml_id(d.buf, d.pos) else {
+            return .None
+        }
+        let .Some((size, size_len, unknown)) = read_ebml_size(d.buf, d.pos + id_len) else {
+            return .None
+        }
+        let header_len = id_len + size_len
+
+        // Master container elements we descend into: Segment, Cluster, BlockGroup
+        if id == 0x18538067 || id == 0x1F43B675 || id == 0xA0 {
+            d.pos += header_len
+            continue
+        }
+
+        // SimpleBlock (0xA3) or Block (0xA1)
+        if id == 0xA3 || id == 0xA1 {
+            if unknown || size < 4 {
+                d.pos += header_len
+                continue
+            }
+            if d.pos + header_len + size > d.buf.len() {
+                // Wait for the rest of this block in the next HTTP chunk
+                return .None
+            }
+            let block_start = d.pos + header_len
+            let block_end = block_start + size
+            d.pos = block_end
+
+            // Track number VINT + 2-byte timecode + 1-byte flags
+            let .Some((_, trk_len, _)) = read_ebml_size(d.buf, block_start) else {
+                continue
+            }
+            let payload_start = block_start + trk_len + 3
+            if payload_start >= block_end {
+                continue
+            }
+            return .Some(d.buf.slice(payload_start, block_end))
+        }
+
+        // Any other element: skip its payload
+        d.pos += header_len
+        if !unknown {
+            d.skip_rem = size
+        }
+    }
+}

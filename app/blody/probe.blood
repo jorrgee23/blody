@@ -5,6 +5,7 @@ pub fn main() -> u8 {
         tls.awslc.Sys
         tls.awslc.Live
         http.Client.Host
+        sound.AudioSys
     } {
         let args = std.os.args()
         let query = if args.len() > 0 { args[0].clone() } else { "Daft Punk Instant Crush" }
@@ -32,6 +33,39 @@ pub fn main() -> u8 {
             }
             let url_preview = if stream.url.len() > 80 { stream.url[0..80].clone() } else { stream.url.clone() }
             let _ = std.sys.Stdio.write_out("OK! client=${stream.client_name} itag=${stream.itag} bitrate=${stream.bitrate} mime=${stream.mime_type}\nurl=${url_preview}...\n") catch { _ => () }
+            // Test downloading first 64KB directly in Blood
+            let chunk = ytmusic.fetch_range(stream.url, stream.user_agent, 0, 65535) catch {
+                e => {
+                    let _ = std.sys.Stdio.write_out("Range download failed: ${e.describe()}\n") catch { _ => () }
+                    return 3
+                }
+            }
+            let b0 = if chunk.len() > 0 { chunk[0].to_u64() } else { 0 }
+            let b1 = if chunk.len() > 1 { chunk[1].to_u64() } else { 0 }
+            let b2 = if chunk.len() > 2 { chunk[2].to_u64() } else { 0 }
+            let b3 = if chunk.len() > 3 { chunk[3].to_u64() } else { 0 }
+            let _ = std.sys.Stdio.write_out("Downloaded ${chunk.len()} bytes! Magic: $b0 $b1 $b2 $b3 (WebM EBML = 26 69 223 163)\n") catch { _ => () }
+            // Verify pure-Blood WebM demux + native libopus decode on real YouTube bytes!
+            let dec = sound.OpusDecoder.open() catch {
+                _ => {
+                    let _ = std.sys.Stdio.write_out("OpusDecoder.open failed\n") catch { _ => () }
+                    return 4
+                }
+            }
+            defer dec.close()
+            let demux = sound.WebmDemuxer.new()
+            demux.push(chunk)
+            let pcm: Vec<f32> = Vec.filled(5760 * 2, 0.0)
+            let packets: u64 = 0
+            let total_frames: u64 = 0
+            while demux.next_packet() is .Some(pkt) {
+                let f = dec.decode(pkt, mut pcm.items.slice_mut(0, pcm.len()))
+                if f > 0 {
+                    packets += 1
+                    total_frames += f
+                }
+            }
+            let _ = std.sys.Stdio.write_out("Decoded $packets Opus packets -> $total_frames stereo PCM frames at 48kHz (${total_frames * 1000 / 48000} ms of audio)!\n") catch { _ => () }
         }
     }
     0

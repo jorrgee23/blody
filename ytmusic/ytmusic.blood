@@ -38,6 +38,7 @@ pub struct AudioStream {
     pub mime_type: str
     pub itag: u64
     pub bitrate: u64
+    pub content_length: u64
     pub duration_sec: u64
     pub user_agent: str
     pub client_name: str
@@ -185,6 +186,26 @@ pub fn fetch_visitor_data() -> str needs { http.Client } {
     let root = std.json.Cursor.new(raw)
     let .Some(rc) = jfield(root, "responseContext") else { return "" }
     jstr(rc, "visitorData")
+}
+
+pub fn fetch_range(url: str, user_agent: str, start: u64, end_inclusive: u64) -> Vec<u8> needs { http.Client } fails { Error } {
+    let range_hdr = "bytes=$start-$end_inclusive"
+    let req0 = http.ClientRequest.get(url)
+        .with_max_response_bytes(16 * 1024 * 1024)
+    let req = try {
+        req0
+            .with_header("User-Agent", user_agent)?
+            .with_header("Range", range_hdr)?
+    } catch {
+        _ => fail Error.Http { detail: "invalid range header" }
+    }
+    let resp = http.Client.execute(req) catch {
+        e => fail Error.Http { detail: e.describe() }
+    }
+    if !resp.is_ok() {
+        fail Error.Http { detail: "range GET failed" }
+    }
+    resp.bytes().to_vec()
 }
 
 pub fn search_songs(query: str) -> Vec<Track> needs { http.Client } fails { Error } {
@@ -511,6 +532,7 @@ pub fn parse_player_stream(raw: [u8], user_agent: str, client_name: str) -> Audi
     let best_mime = ""
     let best_itag: u64 = 0
     let best_bitrate: u64 = 0
+    let best_len: u64 = 0
     let best_score: u64 = 0
 
     let cur = af
@@ -526,7 +548,10 @@ pub fn parse_player_stream(raw: [u8], user_agent: str, client_name: str) -> Audi
         }
         let bitrate = ju64(fmt, "bitrate")
         let itag = ju64(fmt, "itag")
-        let bonus: u64 = if mime.starts_with("audio/webm") { 50000 } else if mime.starts_with("audio/mp4") { 40000 } else { 0 }
+        let cl_s = jstr(fmt, "contentLength")
+        let cl = std.num.parse_u64(cl_s) catch { _ => 0 }
+        // Strongly prefer WebM/Opus so Blody's built-in native Opus decoder plays with zero external deps
+        let bonus: u64 = if mime.starts_with("audio/webm") { 5000000 } else if mime.starts_with("audio/mp4") { 40000 } else { 0 }
         let score = bitrate + bonus
         if score > best_score {
             best_score = score
@@ -534,6 +559,7 @@ pub fn parse_player_stream(raw: [u8], user_agent: str, client_name: str) -> Audi
             best_mime = mime
             best_itag = itag
             best_bitrate = bitrate
+            best_len = cl
         }
     }
 
@@ -546,6 +572,7 @@ pub fn parse_player_stream(raw: [u8], user_agent: str, client_name: str) -> Audi
         mime_type: best_mime
         itag: best_itag
         bitrate: best_bitrate
+        content_length: best_len
         duration_sec: duration_sec
         user_agent: user_agent.clone()
         client_name: client_name.clone()

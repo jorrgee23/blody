@@ -58,7 +58,7 @@ fn search_worker(
 fn player_worker(
     cmds: std.sync.Channel<PlayerCmd>,
     events: std.sync.Channel<Msg>,
-) needs { http.Client, sound.AudioSys, std.sys.Process, std.sys.Clock } {
+) needs { http.Client, sound.AudioSys, std.sys.Clock } {
     let speaker_opt: Option<sound.Speaker> = match (try { sound.Speaker.open()? }) {
         .Ok(sp) => .Some(move sp)
         .Err(_) => {
@@ -104,33 +104,54 @@ fn player_worker(
                 }
 
                 if speaker_opt is .Some(sp) {
+                    let dec_res = try { sound.OpusDecoder.open()? }
+                    let dec = match move dec_res {
+                        .Ok(d) => move d
+                        .Err(_) => {
+                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Opus decoder init failed" })
+                            continue
+                        }
+                    }
+                    defer dec.close()
+
                     sp.flush()
                     sp.set_volume(cur_vol)
                     sp.resume()
-                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Playing (${stream.client_name})" })
+                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Playing (Opus ${stream.bitrate / 1000} kbps)" })
 
-                    // Decode audio stream to 48kHz stereo f32le PCM and feed the cross-platform miniaudio speaker
-                    let ff = std.sys.command("ffmpeg")
-                    ff.args = [
-                        "-loglevel", "error",
-                        "-user_agent", stream.user_agent.clone(),
-                        "-i", stream.url.clone(),
-                        "-f", "f32le",
-                        "-acodec", "pcm_f32le",
-                        "-ac", "2",
-                        "-ar", "48000",
-                        "pipe:1",
-                    ]
-                    let out_opt: Option<std.sys.Output> = try { std.sys.Process.run(ff)? }
-                    match move out_opt {
-                        .Some(output) => {
-                            let samples: Vec<f32> = []
-                            let _ = sound.decode_f32le_bytes(output.stdout, mut samples)
-                            let pos: u64 = 0
-                            let chunk: u64 = 4096
-                            let aborted = false
-                            while pos < samples.len() {
-                                // Check for new player commands while feeding the ring buffer
+                    let demux = sound.WebmDemuxer.new()
+                    let pcm: Vec<f32> = Vec.filled(5760 * 2, 0.0)
+                    let offset: u64 = 0
+                    let chunk_size: u64 = 262144
+                    let aborted = false
+
+                    loop {
+                        if stream.content_length > 0 && offset >= stream.content_length {
+                            break
+                        }
+                        let end = if stream.content_length > 0 && offset + chunk_size > stream.content_length {
+                            stream.content_length - 1
+                        } else {
+                            offset + chunk_size - 1
+                        }
+
+                        let chunk = ytmusic.fetch_range(stream.url, stream.user_agent, offset, end) catch {
+                            _ => break
+                        }
+                        if chunk.is_empty() {
+                            break
+                        }
+                        offset += chunk.len()
+                        demux.push(chunk)
+
+                        while demux.next_packet() is .Some(pkt) {
+                            let frames = dec.decode(pkt, mut pcm.items.slice_mut(0, pcm.len()))
+                            if frames == 0 {
+                                continue
+                            }
+                            let sample_count = frames * 2
+                            let sent: u64 = 0
+                            while sent < sample_count {
                                 while cmds.try_recv() is .Ok(next_cmd) {
                                     match move next_cmd {
                                         PlayerCmd.Quit => {
@@ -157,21 +178,19 @@ fn player_worker(
                                     std.sys.Clock.sleep(std.time.millis(30))
                                     continue
                                 }
-                                let end = if pos + chunk < samples.len() { pos + chunk } else { samples.len() }
-                                let wrote = sp.write(samples[pos..end])
+                                let wrote = sp.write(pcm[sent..sample_count])
                                 if wrote == 0 {
-                                    std.sys.Clock.sleep(std.time.millis(15))
+                                    std.sys.Clock.sleep(std.time.millis(12))
                                 } else {
-                                    pos += wrote * 2
+                                    sent += wrote * 2
                                 }
                             }
-                            if !aborted {
-                                let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Finished" })
-                            }
+                            if aborted { break }
                         }
-                        .None => {
-                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Playback decoder error (is ffmpeg installed?)" })
-                        }
+                        if aborted { break }
+                    }
+                    if !aborted {
+                        let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Finished" })
                     }
                 }
             }

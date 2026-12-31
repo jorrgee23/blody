@@ -6,6 +6,7 @@
 #define MA_NO_RESOURCE_MANAGER
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
+#include "opus.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -175,4 +176,25 @@ void bl_sound_close(uint64_t handle) {
     }
     free(sp->ring);
     free(sp);
+}
+
+/* Native 48 kHz stereo Opus decoder (portable C99 libopus) */
+uint64_t bl_opus_create(void) {
+    int err = 0;
+    OpusDecoder *dec = opus_decoder_create(BL_SAMPLE_RATE, BL_CHANNELS, &err);
+    if (err != OPUS_OK || !dec) return 0;
+    return (uint64_t)(uintptr_t)dec;
+}
+
+int32_t bl_opus_decode(uint64_t handle, const uint8_t *packet, size_t packet_len, float *pcm_out, size_t pcm_cap) {
+    OpusDecoder *dec = (OpusDecoder *)(uintptr_t)handle;
+    if (!dec || !packet || packet_len == 0 || !pcm_out || pcm_cap < BL_CHANNELS) return -1;
+    int max_frames = (int)(pcm_cap / BL_CHANNELS);
+    return opus_decode_float(dec, packet, (opus_int32)packet_len, pcm_out, max_frames, 0);
+}
+
+void bl_opus_destroy(uint64_t handle) {
+    OpusDecoder *dec = (OpusDecoder *)(uintptr_t)handle;
+    if (!dec) return;
+    opus_decoder_destroy(dec);
 }

@@ -5,6 +5,7 @@ pub const DEFAULT_BUFFER_FRAMES: u32 = 32768
 
 pub enum Error {
     DeviceOpenFailed
+    DecoderOpenFailed
 }
 
 pub shareable extern service AudioSys {
@@ -16,6 +17,33 @@ pub shareable extern service AudioSys {
     fn flush(handle: u64) = "bl_sound_flush"
     fn heard_frames(handle: u64) -> u64 = "bl_sound_heard_frames"
     fn close(handle: u64) = "bl_sound_close"
+    fn opus_create() -> u64 = "bl_opus_create"
+    fn opus_decode(handle: u64, packet: [u8], mut pcm_out: [f32]) -> i32 = "bl_opus_decode"
+    fn opus_destroy(handle: u64) = "bl_opus_destroy"
+}
+
+pub linear struct OpusDecoder {
+    priv handle: u64
+}
+
+pub fn OpusDecoder.open() -> OpusDecoder needs { AudioSys } fails { Error } {
+    let h = AudioSys.opus_create()
+    if h == 0 {
+        fail Error.DecoderOpenFailed
+    }
+    OpusDecoder { handle: h }
+}
+
+/// Decodes one Opus packet into interleaved stereo f32 samples (48 kHz).
+/// Returns number of stereo frames decoded (0 on error).
+pub fn OpusDecoder.decode(d: OpusDecoder, packet: [u8], mut pcm_out: [f32]) -> u64 needs { AudioSys } {
+    let n = AudioSys.opus_decode(d.handle, packet, mut pcm_out)
+    if n <= 0 { 0 } else { n.to_u64() }
+}
+
+pub fn OpusDecoder.close(move d: OpusDecoder) needs { AudioSys } {
+    let OpusDecoder { handle } = move d
+    AudioSys.opus_destroy(handle)
 }
 
 pub linear struct Speaker {
