@@ -5,10 +5,12 @@ pub struct CoverReady {
     pub w: u32
     pub h: u32
     pub pixels: Vec<u8>
+    pub color: ThemeColor
 }
 
 pub struct Covers {
     pub ids: Map<str, ui.ImageId> = Map.new()
+    pub colors: Map<str, ThemeColor> = Map.new()
     pub requested: Set<str> = Set.new()
 }
 
@@ -26,8 +28,16 @@ pub fn Covers.get(c: Covers, url: str) -> ui.ImageId {
     ui.ImageId.none()
 }
 
-pub fn Covers.put(mut c: Covers, url: str, id: ui.ImageId) {
+pub fn Covers.get_color(c: Covers, url: str) -> Option<ThemeColor> {
+    if url.is_empty() {
+        return .None
+    }
+    c.colors.lookup(url)
+}
+
+pub fn Covers.put(mut c: Covers, url: str, id: ui.ImageId, color: ThemeColor) {
     c.ids.insert(url.clone(), id)
+    c.colors.insert(url.clone(), color)
 }
 
 pub fn Covers.queue_missing(mut c: Covers, url: str, ch: std.sync.Channel<str>) {
@@ -60,11 +70,13 @@ pub fn cover_worker(
         let raw = resp.bytes()
         let decoded = image.decode(raw, image.Caps {}) catch { _ => continue }
         if decoded.w > 0 && decoded.h > 0 {
+            let color = extract_dominant_color(decoded.pixels, decoded.w, decoded.h)
             let _ = ready.try_send(CoverReady {
                 url: move url
                 w: decoded.w
                 h: decoded.h
                 pixels: move decoded.pixels
+                color: color
             })
         }
     }

@@ -1,31 +1,45 @@
 namespace blody
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Page {
-    Home
+    Explore
     Search
     Liked
-    Albums
+    Playlists
     Playlist { index: u64 }
+    AlbumDetail { album: SavedAlbum }
 }
 
-@derive(Copy, Eq)
-pub enum SearchKind {
-    Songs
-    Albums
+@derive(Eq)
+pub struct SavedAlbum {
+    pub browse_id: str
+    pub title: str
+    pub artist: str
+    pub year: str
+    pub thumb_url: str
+}
+
+pub fn SavedAlbum.from_yt(a: ytmusic.Album) -> SavedAlbum {
+    SavedAlbum {
+        browse_id: a.browse_id.clone()
+        title: a.title.clone()
+        artist: a.artist.clone()
+        year: a.year.clone()
+        thumb_url: a.thumb_url.clone()
+    }
 }
 
 pub enum Msg {
     Tick
-    GoHome
+    GoExplore
     GoSearch
     GoLiked
-    GoAlbums
+    GoPlaylists
     OpenPlaylist { index: u64 }
+    OpenAlbum { album: SavedAlbum }
     SetQuery { text: str }
     SubmitSearch
     QuickSearch { query: str }
-    SetSearchKind { kind: SearchKind }
     PlayTrack { track: SavedTrack }
     TogglePlay
     NextTrack
@@ -45,46 +59,39 @@ pub enum Msg {
     SetNewPlaylistName { text: str }
     CreatePlaylist
     AddCurrentToPlaylist { index: u64 }
-    SearchSongsDone { tracks: Vec<SavedTrack> }
-    SearchAlbumsDone { albums: Vec<SavedAlbum> }
+    SearchSongsDone { seq: u64, tracks: Vec<SavedTrack> }
     SearchFailed { detail: str }
+    ExploreLoaded { albums: Vec<SavedAlbum> }
+    AlbumTracksLoaded { browse_id: str, tracks: Vec<SavedTrack> }
+    SetAccent { color: ThemeColor }
     PlayerUpdate { playing: bool, status: str }
     ProgressUpdate { elapsed_ms: u64, duration_ms: u64 }
 }
 
-pub struct SavedAlbum {
-    pub browse_id: str
-    pub title: str
-    pub artist: str
-    pub year: str
-    pub thumb_url: str
-}
-
-pub fn SavedAlbum.from_yt(a: ytmusic.Album) -> SavedAlbum {
-    SavedAlbum {
-        browse_id: a.browse_id.clone()
-        title: a.title.clone()
-        artist: a.artist.clone()
-        year: a.year.clone()
-        thumb_url: a.thumb_url.clone()
-    }
-}
-
 pub struct State {
-    pub page: Page = .Home
-    pub search_kind: SearchKind = .Songs
+    pub page: Page = .Explore
+    pub accent: ThemeColor = ThemeColor.default_neutral()
+    pub locale_label: str = "es/ES"
     pub query: str = ""
     pub searching: bool = false
     pub search_error: str = ""
+    pub tick_count: u64 = 0
+    pub last_query_tick: u64 = 0
+    pub query_dirty: bool = false
+    pub last_searched_query: str = ""
+    pub search_seq: u64 = 0
     pub song_results: Vec<SavedTrack> = []
-    pub album_results: Vec<SavedAlbum> = []
+    pub explore_albums: Vec<SavedAlbum> = []
+    pub explore_loading: bool = true
+    pub album_tracks: Vec<SavedTrack> = []
+    pub album_loading: bool = false
     pub library: Library = Library {}
     pub new_playlist_name: str = ""
     pub queue: Vec<SavedTrack> = []
     pub queue_index: u64 = 0
     pub now_playing: Option<SavedTrack> = .None
     pub playing: bool = false
-    pub player_status: str = "Ready — search any song to play"
+    pub player_status: str = "Listo"
     pub elapsed_ms: u64 = 0
     pub duration_ms: u64 = 0
     pub shuffle: bool = false
@@ -95,7 +102,8 @@ pub struct State {
     pub show_shortcuts: bool = false
     pub shuffle_seed: u64 = 1337
     // Outgoing commands for worker threads (drained by main loop)
-    pub pending_search: Option<(str, SearchKind)> = .None
+    pub pending_search: Option<(u64, str)> = .None
+    pub pending_album_load: Option<SavedAlbum> = .None
     pub pending_play: Option<SavedTrack> = .None
     pub pending_toggle_pause: bool = false
     pub pending_volume: Option<f32> = .None
@@ -134,7 +142,7 @@ fn start_track(mut s: State, move track: SavedTrack) {
     s.duration_ms = track.duration_sec * 1000
     s.now_playing = .Some(track.clone())
     s.playing = true
-    s.player_status = "Buffering ${track.title}..."
+    s.player_status = "Cargando..."
     s.pending_play = .Some(move track)
 }
 
@@ -152,45 +160,77 @@ fn next_queue_index(mut s: State) -> u64 {
     }
 }
 
+fn trigger_search(mut s: State, query: str) {
+    let q = query.trim()
+    s.query_dirty = false
+    if q.is_empty() {
+        s.searching = false
+        s.search_error = ""
+        s.last_searched_query = ""
+        s.song_results = []
+        return
+    }
+    s.search_seq += 1
+    s.last_searched_query = q.clone()
+    s.searching = true
+    s.search_error = ""
+    s.pending_search = .Some((s.search_seq, q))
+}
+
 pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     match move msg {
-        Msg.Tick => {}
-        Msg.GoHome => s.page = .Home
+        Msg.Tick => {
+            s.tick_count += 1
+            if s.query_dirty && s.tick_count >= s.last_query_tick + 6 {
+                let q = s.query.trim()
+                if q != s.last_searched_query {
+                    trigger_search(mut s, q)
+                } else {
+                    s.query_dirty = false
+                }
+            }
+        }
+        Msg.GoExplore => s.page = .Explore
         Msg.GoSearch => s.page = .Search
         Msg.GoLiked => s.page = .Liked
-        Msg.GoAlbums => s.page = .Albums
+        Msg.GoPlaylists => s.page = .Playlists
         Msg.OpenPlaylist { index } => s.page = .Playlist { index }
-        Msg.SetQuery { text } => s.query = move text
-        Msg.SetSearchKind { kind } => {
-            s.search_kind = kind
-            if !s.query.trim().is_empty() {
-                s.searching = true
+        Msg.OpenAlbum { album } => {
+            s.album_tracks = []
+            s.album_loading = true
+            s.pending_album_load = .Some(album.clone())
+            s.page = .AlbumDetail { album: move album }
+        }
+        Msg.SetQuery { text } => {
+            s.query = move text
+            let trimmed = s.query.trim()
+            if trimmed.is_empty() {
+                s.query_dirty = false
+                s.searching = false
                 s.search_error = ""
-                s.pending_search = .Some((s.query.clone(), s.search_kind))
+                s.last_searched_query = ""
+                s.song_results = []
+            } else {
+                s.query_dirty = true
+                s.last_query_tick = s.tick_count
             }
         }
         Msg.SubmitSearch => {
-            let q = s.query.trim()
-            if !q.is_empty() {
-                s.page = .Search
-                s.searching = true
-                s.search_error = ""
-                s.pending_search = .Some((q, s.search_kind))
-            }
+            s.page = .Search
+            trigger_search(mut s, s.query.clone())
         }
         Msg.QuickSearch { query } => {
             s.query = query.clone()
             s.page = .Search
-            s.search_kind = .Songs
-            s.searching = true
-            s.search_error = ""
-            s.pending_search = .Some((move query, .Songs))
+            trigger_search(mut s, query)
         }
         Msg.PlayTrack { track } => {
             if s.page is .Liked {
                 s.queue = s.library.liked.clone()
             } else if s.page is .Search {
                 s.queue = s.song_results.clone()
+            } else if s.page is .AlbumDetail { album: _ } {
+                s.queue = s.album_tracks.clone()
             } else if s.page is .Playlist { index } {
                 if index < s.library.playlists.len() {
                     s.queue = s.library.playlists[index].tracks.clone()
@@ -209,7 +249,7 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         Msg.TogglePlay => {
             if s.now_playing.is_some() {
                 s.playing = !s.playing
-                s.player_status = if s.playing { "Playing" } else { "Paused" }
+                s.player_status = if s.playing { "Reproduciendo" } else { "Pausado" }
                 s.pending_toggle_pause = true
             }
         }
@@ -241,7 +281,7 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 start_track(mut s, move track)
             } else {
                 s.playing = false
-                s.player_status = "Finished"
+                s.player_status = "Finalizado"
             }
         }
         Msg.ToggleShuffle => s.shuffle = !s.shuffle
@@ -312,19 +352,31 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 s.library_dirty = true
             }
         }
-        Msg.SearchSongsDone { tracks } => {
-            s.searching = false
-            s.search_error = ""
-            s.song_results = move tracks
-        }
-        Msg.SearchAlbumsDone { albums } => {
-            s.searching = false
-            s.search_error = ""
-            s.album_results = move albums
+        Msg.SearchSongsDone { seq, tracks } => {
+            if seq >= s.search_seq {
+                s.searching = false
+                s.search_error = ""
+                s.song_results = move tracks
+            }
         }
         Msg.SearchFailed { detail } => {
             s.searching = false
             s.search_error = move detail
+        }
+        Msg.ExploreLoaded { albums } => {
+            s.explore_loading = false
+            s.explore_albums = move albums
+        }
+        Msg.AlbumTracksLoaded { browse_id, tracks } => {
+            if s.page is .AlbumDetail { album } {
+                if album.browse_id == browse_id {
+                    s.album_loading = false
+                    s.album_tracks = move tracks
+                }
+            }
+        }
+        Msg.SetAccent { color } => {
+            s.accent = color
         }
         Msg.PlayerUpdate { playing, status } => {
             s.playing = playing

@@ -16,6 +16,62 @@ pub fn Error.describe(e: Error) -> str {
     }
 }
 
+pub struct Locale {
+    pub hl: str = "en"
+    pub gl: str = "US"
+}
+
+/// Parse an OS locale string like "es_ES.UTF-8", "en_US", "pt_BR.UTF-8", or "es" into (hl, gl).
+pub fn parse_locale_env(raw: str) -> Locale {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "C" || trimmed == "POSIX" {
+        return Locale {}
+    }
+    let part = trimmed.split(":")[0].split(".")[0].split("@")[0]
+    let segs = part.split("_")
+    let segs2 = if segs.len() < 2 { part.split("-") } else { segs }
+    let lang = std.text.ascii_lower_str(segs2[0])
+    if lang.len() < 2 {
+        return Locale {}
+    }
+    let hl = lang[0..2].clone()
+    let gl = if segs2.len() >= 2 && segs2[1].len() >= 2 {
+        ascii_upper_2(segs2[1])
+    } else {
+        default_region_for_lang(hl)
+    }
+    Locale { hl: hl, gl: gl }
+}
+
+fn ascii_upper_2(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2)
+    for i in 0..2u64 {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { _ => "US" }
+}
+
+fn default_region_for_lang(hl: str) -> str {
+    match hl {
+        "es" => "ES"
+        "fr" => "FR"
+        "de" => "DE"
+        "it" => "IT"
+        "pt" => "BR"
+        "ja" => "JP"
+        "ko" => "KR"
+        "ru" => "RU"
+        "pl" => "PL"
+        "nl" => "NL"
+        _ => "US"
+    }
+}
+
 pub struct Track {
     pub id: str
     pub title: str
@@ -54,6 +110,19 @@ const UA_VR_165: str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux
 const UA_VR_161: str = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)"
 const UA_VR_143: str = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)"
 const UA_VISION: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+/// Upgrades YouTube Music googleusercontent thumbnails to crisp 480x480 square covers.
+pub fn upgrade_thumb_url(url: str) -> str {
+    if url.is_empty() {
+        return ""
+    }
+    if url.contains("googleusercontent.com") {
+        let eq_pos = url.find("=w") catch { _ => return url.clone() }
+        let base = url[0..eq_pos].clone()
+        return "${base}=w480-h480-c-l90-rj"
+    }
+    url.clone()
+}
 
 fn jfield(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
     c.opt_field(key) catch { _ => .None }
@@ -94,40 +163,50 @@ fn json_escape(s: str) -> str {
     b.to_str() catch { _ => "\"\"" }
 }
 
-fn make_search_body(query: str, params: str) -> str {
-    let q = json_escape(query)
-    let p = json_escape(params)
-    let out = std.bytes.Bytes.with_capacity(256)
-    out.push_str("{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"1.20260707.12.00\",\"hl\":\"en\",\"gl\":\"US\"}},\"query\":")
-    out.push_str(q)
+fn make_search_body(query: str, params: str, locale: Locale) -> str {
+    let out = std.bytes.Bytes.with_capacity(280)
+    out.push_str("{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"1.20260707.12.00\",\"hl\":")
+    out.push_str(json_escape(locale.hl))
+    out.push_str(",\"gl\":")
+    out.push_str(json_escape(locale.gl))
+    out.push_str("}},\"query\":")
+    out.push_str(json_escape(query))
     out.push_str(",\"params\":")
-    out.push_str(p)
+    out.push_str(json_escape(params))
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}
+
+fn make_browse_body(browse_id: str, locale: Locale) -> str {
+    let out = std.bytes.Bytes.with_capacity(240)
+    out.push_str("{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"1.20260707.12.00\",\"hl\":")
+    out.push_str(json_escape(locale.hl))
+    out.push_str(",\"gl\":")
+    out.push_str(json_escape(locale.gl))
+    out.push_str("}},\"browseId\":")
+    out.push_str(json_escape(browse_id))
     out.push_str("}")
     out.to_str() catch { _ => "{}" }
 }
 
 fn make_vr_player_body(video_id: str, client_version: str, user_agent: str, visitor_data: str) -> str {
-    let vid = json_escape(video_id)
-    let ver = json_escape(client_version)
-    let ua = json_escape(user_agent)
     let out = std.bytes.Bytes.with_capacity(448)
     out.push_str("{\"context\":{\"client\":{\"clientName\":\"ANDROID_VR\",\"clientVersion\":")
-    out.push_str(ver)
+    out.push_str(json_escape(client_version))
     out.push_str(",\"userAgent\":")
-    out.push_str(ua)
+    out.push_str(json_escape(user_agent))
     out.push_str(",\"osName\":\"Android\",\"osVersion\":\"12\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"androidSdkVersion\":32,\"hl\":\"en\",\"gl\":\"US\"")
     if !visitor_data.is_empty() {
         out.push_str(",\"visitorData\":")
         out.push_str(json_escape(visitor_data))
     }
     out.push_str("}},\"videoId\":")
-    out.push_str(vid)
+    out.push_str(json_escape(video_id))
     out.push_str(",\"contentCheckOk\":true,\"racyCheckOk\":true}")
     out.to_str() catch { _ => "{}" }
 }
 
 fn make_vision_player_body(video_id: str, visitor_data: str) -> str {
-    let vid = json_escape(video_id)
     let out = std.bytes.Bytes.with_capacity(384)
     out.push_str("{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"hl\":\"en\",\"gl\":\"US\"")
     if !visitor_data.is_empty() {
@@ -135,12 +214,12 @@ fn make_vision_player_body(video_id: str, visitor_data: str) -> str {
         out.push_str(json_escape(visitor_data))
     }
     out.push_str("}},\"videoId\":")
-    out.push_str(vid)
+    out.push_str(json_escape(video_id))
     out.push_str(",\"contentCheckOk\":true,\"racyCheckOk\":true}")
     out.to_str() catch { _ => "{}" }
 }
 
-fn post_json(url: str, body: str, user_agent: str, client_id: str, client_ver: str, is_web: bool, visitor_data: str) -> Vec<u8> needs { http.Client } fails { Error } {
+fn post_json(url: str, body: str, user_agent: str, client_id: str, client_ver: str, is_web: bool, visitor_data: str, accept_lang: str) -> Vec<u8> needs { http.Client } fails { Error } {
     let req0 = http.ClientRequest.post(url)
         .with_json_body(body)
         .with_max_response_bytes(16 * 1024 * 1024)
@@ -149,7 +228,7 @@ fn post_json(url: str, body: str, user_agent: str, client_id: str, client_ver: s
             .with_header("User-Agent", user_agent)?
             .with_header("X-YouTube-Client-Name", client_id)?
             .with_header("X-YouTube-Client-Version", client_ver)?
-            .with_header("Accept-Language", "en-US,en;q=0.9")?
+            .with_header("Accept-Language", accept_lang)?
         let r2 = if !visitor_data.is_empty() {
             r1.with_header("X-Goog-Visitor-Id", visitor_data)?
         } else {
@@ -182,6 +261,7 @@ pub fn fetch_visitor_data() -> str needs { http.Client } {
         "1.20260707.12.00",
         true,
         "",
+        "en-US,en;q=0.9",
     ) catch { _ => return "" }
     let root = std.json.Cursor.new(raw)
     let .Some(rc) = jfield(root, "responseContext") else { return "" }
@@ -208,8 +288,8 @@ pub fn fetch_range(url: str, user_agent: str, start: u64, end_inclusive: u64) ->
     resp.bytes().to_vec()
 }
 
-pub fn search_songs(query: str) -> Vec<Track> needs { http.Client } fails { Error } {
-    let body = make_search_body(query, FILTER_SONG)
+pub fn search_songs(query: str, locale: Locale = Locale {}) -> Vec<Track> needs { http.Client } fails { Error } {
+    let body = make_search_body(query, FILTER_SONG, locale)
     let raw = post_json(
         "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
         body,
@@ -218,12 +298,13 @@ pub fn search_songs(query: str) -> Vec<Track> needs { http.Client } fails { Erro
         "1.20260707.12.00",
         true,
         "",
+        "${locale.hl}-${locale.gl},${locale.hl};q=0.9",
     )?
     parse_search_songs(raw)?
 }
 
-pub fn search_albums(query: str) -> Vec<Album> needs { http.Client } fails { Error } {
-    let body = make_search_body(query, FILTER_ALBUM)
+pub fn search_albums(query: str, locale: Locale = Locale {}) -> Vec<Album> needs { http.Client } fails { Error } {
+    let body = make_search_body(query, FILTER_ALBUM, locale)
     let raw = post_json(
         "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
         body,
@@ -232,35 +313,102 @@ pub fn search_albums(query: str) -> Vec<Album> needs { http.Client } fails { Err
         "1.20260707.12.00",
         true,
         "",
+        "${locale.hl}-${locale.gl},${locale.hl};q=0.9",
     )?
     parse_search_albums(raw)?
+}
+
+/// Fetches popular / new albums from YouTube Music Explore in the user's OS language & region.
+pub fn explore_albums(locale: Locale) -> Vec<Album> needs { http.Client } fails { Error } {
+    let accept = "${locale.hl}-${locale.gl},${locale.hl};q=0.9"
+    let albums: Vec<Album> = []
+    let seen: Set<str> = Set.new()
+
+    let body = make_browse_body("FEmusic_explore", locale)
+    if (try {
+        post_json(
+            "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            body,
+            UA_WEB,
+            "67",
+            "1.20260707.12.00",
+            true,
+            "",
+            accept,
+        )?
+    }) is .Ok(raw) {
+        let parsed = parse_explore_albums(raw)
+        for i in 0..parsed.len() {
+            if !seen.contains(parsed[i].browse_id) {
+                let _ = seen.insert(parsed[i].browse_id.clone())
+                albums.push(parsed[i].clone())
+            }
+        }
+    }
+
+    if albums.len() < 12 {
+        let q = match locale.hl {
+            "es" => "albumes populares 2026 exitos"
+            "fr" => "albums populaires 2026"
+            "de" => "beliebte alben 2026"
+            "pt" => "albuns populares 2026"
+            "it" => "album popolari 2026"
+            "ja" => "人気 アルバム 2026"
+            _ => "popular albums 2026 top hits"
+        }
+        if (try { search_albums(q, locale)? }) is .Ok(more) {
+            for i in 0..more.len() {
+                if !seen.contains(more[i].browse_id) && albums.len() < 20 {
+                    let _ = seen.insert(more[i].browse_id.clone())
+                    albums.push(more[i].clone())
+                }
+            }
+        }
+    }
+    albums
+}
+
+/// Fetches the tracklist of a YouTube Music album by its `browseId` (e.g. `MPREb_...`).
+pub fn get_album_tracks(browse_id: str, album_title: str, album_artist: str, album_thumb: str, locale: Locale = Locale {}) -> Vec<Track> needs { http.Client } fails { Error } {
+    let body = make_browse_body(browse_id, locale)
+    let raw = post_json(
+        "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+        body,
+        UA_WEB,
+        "67",
+        "1.20260707.12.00",
+        true,
+        "",
+        "${locale.hl}-${locale.gl},${locale.hl};q=0.9",
+    )?
+    parse_album_tracks(raw, album_title, album_artist, album_thumb)
 }
 
 pub fn resolve_stream(video_id: str) -> AudioStream needs { http.Client } fails { Error } {
     let visitor = fetch_visitor_data()
     let url = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
     let r0 = try {
-        let raw = post_json(url, make_vr_player_body(video_id, "1.65.10", UA_VR_165, visitor), UA_VR_165, "28", "1.65.10", false, visitor)?
+        let raw = post_json(url, make_vr_player_body(video_id, "1.65.10", UA_VR_165, visitor), UA_VR_165, "28", "1.65.10", false, visitor, "en-US,en;q=0.9")?
         parse_player_stream(raw, UA_VR_165, "ANDROID_VR_165")?
     }
     if r0 is .Ok(stream) {
         return stream
     }
     let r1 = try {
-        let raw = post_json(url, make_vr_player_body(video_id, "1.61.48", UA_VR_161, visitor), UA_VR_161, "28", "1.61.48", false, visitor)?
+        let raw = post_json(url, make_vr_player_body(video_id, "1.61.48", UA_VR_161, visitor), UA_VR_161, "28", "1.61.48", false, visitor, "en-US,en;q=0.9")?
         parse_player_stream(raw, UA_VR_161, "ANDROID_VR_161")?
     }
     if r1 is .Ok(stream) {
         return stream
     }
     let r2 = try {
-        let raw = post_json(url, make_vr_player_body(video_id, "1.43.32", UA_VR_143, visitor), UA_VR_143, "28", "1.43.32", false, visitor)?
+        let raw = post_json(url, make_vr_player_body(video_id, "1.43.32", UA_VR_143, visitor), UA_VR_143, "28", "1.43.32", false, visitor, "en-US,en;q=0.9")?
         parse_player_stream(raw, UA_VR_143, "ANDROID_VR_143")?
     }
     if r2 is .Ok(stream) {
         return stream
     }
-    let raw3 = post_json(url, make_vision_player_body(video_id, visitor), UA_VISION, "101", "1.02", false, visitor)?
+    let raw3 = post_json(url, make_vision_player_body(video_id, visitor), UA_VISION, "101", "1.02", false, visitor, "en-US,en;q=0.9")?
     parse_player_stream(raw3, UA_VISION, "VISIONOS")?
 }
 
@@ -309,10 +457,27 @@ fn read_last_thumb(renderer: std.json.Cursor) -> str {
             best = u
         }
     }
-    best
+    upgrade_thumb_url(best)
 }
 
-fn extract_song_from_mrlir(item: std.json.Cursor) -> Option<Track> {
+fn read_two_row_thumb(renderer: std.json.Cursor) -> str {
+    let .Some(t1) = jfield(renderer, "thumbnailRenderer") else { return "" }
+    let .Some(t2) = jfield(t1, "musicThumbnailRenderer") else { return "" }
+    let .Some(t3) = jfield(t2, "thumbnail") else { return "" }
+    let .Some(thumbs) = jfield(t3, "thumbnails") else { return "" }
+    let best = ""
+    let cur = thumbs
+    loop {
+        let .Some(el) = jnext(mut cur) else { break }
+        let u = jstr(el, "url")
+        if !u.is_empty() {
+            best = u
+        }
+    }
+    upgrade_thumb_url(best)
+}
+
+fn extract_song_from_mrlir(item: std.json.Cursor, fb_album: str = "", fb_artist: str = "", fb_thumb: str = "") -> Option<Track> {
     let .Some(pid) = jfield(item, "playlistItemData") else { return .None }
     let video_id = jstr(pid, "videoId")
     if video_id.is_empty() {
@@ -320,8 +485,8 @@ fn extract_song_from_mrlir(item: std.json.Cursor) -> Option<Track> {
     }
 
     let title = ""
-    let artist = ""
-    let album = ""
+    let artist = fb_artist.clone()
+    let album = fb_album.clone()
     let duration_sec: u64 = 0
 
     let .Some(cols) = jfield(item, "flexColumns") else { return .None }
@@ -349,11 +514,11 @@ fn extract_song_from_mrlir(item: std.json.Cursor) -> Option<Track> {
             loop {
                 let .Some(r) = jnext(mut rcur) else { break }
                 let trimmed = jstr(r, "text").trim()
-                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Song" {
+                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Song" && trimmed != "Canción" {
                     segs.push(trimmed)
                 }
             }
-            if segs.len() >= 1 {
+            if segs.len() >= 1 && artist.is_empty() {
                 artist = segs[0].clone()
             }
             if segs.len() >= 2 {
@@ -361,10 +526,10 @@ fn extract_song_from_mrlir(item: std.json.Cursor) -> Option<Track> {
                 let dur = parse_duration_sec(last)
                 if dur > 0 {
                     duration_sec = dur
-                    if segs.len() >= 3 {
+                    if segs.len() >= 3 && album.is_empty() {
                         album = segs[segs.len() - 2].clone()
                     }
-                } else {
+                } else if album.is_empty() {
                     album = segs[1].clone()
                 }
             }
@@ -372,16 +537,36 @@ fn extract_song_from_mrlir(item: std.json.Cursor) -> Option<Track> {
         col_idx += 1
     }
 
+    if duration_sec == 0 {
+        if jfield(item, "fixedColumns") is .Some(fcols) {
+            let fcur = fcols
+            loop {
+                let .Some(fcol) = jnext(mut fcur) else { break }
+                if jfield(fcol, "musicResponsiveListItemFixedColumnRenderer") is .Some(fcr) {
+                    if jfield(fcr, "text") is .Some(ftxt) {
+                        let d = parse_duration_sec(read_runs_text(ftxt))
+                        if d > 0 {
+                            duration_sec = d
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if title.is_empty() {
         return .None
     }
+    let raw_thumb = read_last_thumb(item)
+    let thumb = if raw_thumb.is_empty() { upgrade_thumb_url(fb_thumb) } else { raw_thumb }
     .Some(Track {
         id: video_id
         title: title
         artist: artist
         album: album
         duration_sec: duration_sec
-        thumb_url: read_last_thumb(item)
+        thumb_url: thumb
     })
 }
 
@@ -422,7 +607,7 @@ fn extract_album_from_mrlir(item: std.json.Cursor) -> Option<Album> {
             loop {
                 let .Some(r) = jnext(mut rcur) else { break }
                 let trimmed = jstr(r, "text").trim()
-                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Album" && trimmed != "EP" && trimmed != "Single" {
+                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Album" && trimmed != "Álbum" && trimmed != "EP" && trimmed != "Single" && trimmed != "Sencillo" {
                     segs.push(trimmed)
                 }
             }
@@ -446,6 +631,142 @@ fn extract_album_from_mrlir(item: std.json.Cursor) -> Option<Album> {
         year: year
         thumb_url: read_last_thumb(item)
     })
+}
+
+fn extract_album_from_two_row(item: std.json.Cursor) -> Option<Album> {
+    let .Some(nav) = jfield(item, "navigationEndpoint") else { return .None }
+    let .Some(be) = jfield(nav, "browseEndpoint") else { return .None }
+    let browse_id = jstr(be, "browseId")
+    if !browse_id.starts_with("MPREb_") {
+        return .None
+    }
+    let .Some(t_field) = jfield(item, "title") else { return .None }
+    let title = read_runs_text(t_field)
+    if title.is_empty() {
+        return .None
+    }
+    let artist = ""
+    let year = ""
+    if jfield(item, "subtitle") is .Some(sub) {
+        if jfield(sub, "runs") is .Some(runs) {
+            let rcur = runs
+            let segs: Vec<str> = []
+            loop {
+                let .Some(r) = jnext(mut rcur) else { break }
+                let trimmed = jstr(r, "text").trim()
+                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Album" && trimmed != "Álbum" && trimmed != "EP" && trimmed != "Single" && trimmed != "Sencillo" {
+                    segs.push(trimmed)
+                }
+            }
+            if segs.len() >= 1 {
+                artist = segs[0].clone()
+            }
+            if segs.len() >= 2 {
+                year = segs[segs.len() - 1].clone()
+            }
+        }
+    }
+    .Some(Album {
+        browse_id: browse_id
+        title: title
+        artist: artist
+        year: year
+        thumb_url: read_two_row_thumb(item)
+    })
+}
+
+pub fn parse_explore_albums(raw: [u8]) -> Vec<Album> {
+    let root = std.json.Cursor.new(raw)
+    let albums: Vec<Album> = []
+    let .Some(c1) = jfield(root, "contents") else { return albums }
+    let .Some(sbr) = jfield(c1, "singleColumnBrowseResultsRenderer") else { return albums }
+    let .Some(tabs) = jfield(sbr, "tabs") else { return albums }
+    let tab0 = tabs.index(0) catch { _ => return albums }
+    let .Some(tr) = jfield(tab0, "tabRenderer") else { return albums }
+    let .Some(tc) = jfield(tr, "content") else { return albums }
+    let .Some(slr) = jfield(tc, "sectionListRenderer") else { return albums }
+    let .Some(sections) = jfield(slr, "contents") else { return albums }
+
+    let scur = sections
+    loop {
+        let .Some(sec) = jnext(mut scur) else { break }
+        if jfield(sec, "musicCarouselShelfRenderer") is .Some(shelf) {
+            if jfield(shelf, "contents") is .Some(items) {
+                let icur = items
+                loop {
+                    let .Some(entry) = jnext(mut icur) else { break }
+                    if jfield(entry, "musicTwoRowItemRenderer") is .Some(mtr) {
+                        if extract_album_from_two_row(mtr) is .Some(a) {
+                            albums.push(a)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    albums
+}
+
+pub fn parse_album_tracks(raw: [u8], album_title: str, album_artist: str, album_thumb: str) -> Vec<Track> {
+    let root = std.json.Cursor.new(raw)
+    let tracks: Vec<Track> = []
+    let .Some(c1) = jfield(root, "contents") else { return tracks }
+
+    if jfield(c1, "twoColumnBrowseResultsRenderer") is .Some(two) {
+        if jfield(two, "secondaryContents") is .Some(sc) {
+            if jfield(sc, "sectionListRenderer") is .Some(slr) {
+                if jfield(slr, "contents") is .Some(sections) {
+                    let scur = sections
+                    loop {
+                        let .Some(sec) = jnext(mut scur) else { break }
+                        if jfield(sec, "musicShelfRenderer") is .Some(shelf) {
+                            if jfield(shelf, "contents") is .Some(items) {
+                                let icur = items
+                                loop {
+                                    let .Some(entry) = jnext(mut icur) else { break }
+                                    if jfield(entry, "musicResponsiveListItemRenderer") is .Some(mrlir) {
+                                        if extract_song_from_mrlir(mrlir, album_title, album_artist, album_thumb) is .Some(t) {
+                                            tracks.push(t)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if tracks.len() > 0 {
+        return tracks
+    }
+
+    let .Some(sbr) = jfield(c1, "singleColumnBrowseResultsRenderer") else { return tracks }
+    let .Some(tabs) = jfield(sbr, "tabs") else { return tracks }
+    let tab0 = tabs.index(0) catch { _ => return tracks }
+    let .Some(tr) = jfield(tab0, "tabRenderer") else { return tracks }
+    let .Some(tc) = jfield(tr, "content") else { return tracks }
+    let .Some(slr) = jfield(tc, "sectionListRenderer") else { return tracks }
+    let .Some(sections) = jfield(slr, "contents") else { return tracks }
+    let scur = sections
+    loop {
+        let .Some(sec) = jnext(mut scur) else { break }
+        if jfield(sec, "musicShelfRenderer") is .Some(shelf) {
+            if jfield(shelf, "contents") is .Some(items) {
+                let icur = items
+                loop {
+                    let .Some(entry) = jnext(mut icur) else { break }
+                    if jfield(entry, "musicResponsiveListItemRenderer") is .Some(mrlir) {
+                        if extract_song_from_mrlir(mrlir, album_title, album_artist, album_thumb) is .Some(t) {
+                            tracks.push(t)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tracks
 }
 
 fn find_search_shelves(root: std.json.Cursor) -> Option<std.json.Cursor> {
@@ -550,7 +871,6 @@ pub fn parse_player_stream(raw: [u8], user_agent: str, client_name: str) -> Audi
         let itag = ju64(fmt, "itag")
         let cl_s = jstr(fmt, "contentLength")
         let cl = std.num.parse_u64(cl_s) catch { _ => 0 }
-        // Strongly prefer WebM/Opus so Blody's built-in native Opus decoder plays with zero external deps
         let bonus: u64 = if mime.starts_with("audio/webm") { 5000000 } else if mime.starts_with("audio/mp4") { 40000 } else { 0 }
         let score = bitrate + bonus
         if score > best_score {

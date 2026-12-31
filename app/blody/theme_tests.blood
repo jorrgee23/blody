@@ -1,0 +1,19 @@
+namespace blody
+
+test "refine_for_white_text enforces WCAG 4.5 contrast even for bright yellow" {
+    let bright_yellow = ThemeColor { r: 255, g: 245, b: 80 }
+    let refined = refine_for_white_text(bright_yellow)
+    assert(contrast_with_white(refined) >= 4.5)
+}
+
+test "extract_dominant_color picks vibrant region over dark background" {
+    let rgba: Vec<u8> = [
+        0, 0, 0, 255,
+        0, 0, 0, 255,
+        0, 180, 200, 255,
+        0, 180, 200, 255,
+    ]
+    let c = extract_dominant_color(rgba, 2, 2)
+    assert(c.b > c.r)
+    assert(contrast_with_white(c) >= 4.5)
+}

@@ -67,6 +67,20 @@ pub fn main() -> u8 {
             }
             let _ = std.sys.Stdio.write_out("Decoded $packets Opus packets -> $total_frames stereo PCM frames at 48kHz (${total_frames * 1000 / 48000} ms of audio)!\n") catch { _ => () }
         }
+        let es = ytmusic.parse_locale_env("es_ES.UTF-8")
+        let _ = std.sys.Stdio.write_out("\nExploring popular albums (${es.hl}/${es.gl})...\n") catch { _ => () }
+        let albums = ytmusic.explore_albums(es) catch { _ => [] }
+        let _ = std.sys.Stdio.write_out("Found ${albums.len()} Explore albums:\n") catch { _ => () }
+        let alim = if albums.len() < 8 { albums.len() } else { 8 }
+        for i in 0..alim {
+            let a = albums[i]
+            let _ = std.sys.Stdio.write_out("  [${a.browse_id}] ${a.title} — ${a.artist} (${a.year})\n") catch { _ => () }
+        }
+        if albums.len() > 0 {
+            let a0 = albums[0]
+            let trks = ytmusic.get_album_tracks(a0.browse_id, a0.title, a0.artist, a0.thumb_url, es) catch { _ => [] }
+            let _ = std.sys.Stdio.write_out("  -> First album has ${trks.len()} tracks\n") catch { _ => () }
+        }
     }
     0
 }

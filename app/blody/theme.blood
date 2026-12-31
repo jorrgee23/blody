@@ -1,0 +1,158 @@
+namespace blody
+
+@derive(Copy, Eq)
+pub struct ThemeColor {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub fn ThemeColor.default_neutral() -> ThemeColor {
+    ThemeColor { r: 82, g: 88, b: 102 }
+}
+
+fn srgb_channel_to_linear(c: u8) -> f64 {
+    let v = c.to_f64() / 255.0
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        let t = (v + 0.055) / 1.055
+        let t2 = t * t
+        t2 * (0.28 + 0.72 * t)
+    }
+}
+
+pub fn relative_luminance(c: ThemeColor) -> f64 {
+    let rl = srgb_channel_to_linear(c.r)
+    let gl = srgb_channel_to_linear(c.g)
+    let bl = srgb_channel_to_linear(c.b)
+    0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+}
+
+/// WCAG 2.1 contrast ratio against pure white (#FFFFFF).
+pub fn contrast_with_white(c: ThemeColor) -> f64 {
+    let l = relative_luminance(c)
+    1.05 / (l + 0.05)
+}
+
+fn clamp_u8(v: f64) -> u8 {
+    if v <= 0.0 {
+        0u8
+    } else if v >= 255.0 {
+        255u8
+    } else {
+        v.to_u8()
+    }
+}
+
+/// Slightly desaturates an RGB color (24% toward perceived gray) and darkens it
+/// until white text (#FFFFFF) achieves WCAG contrast >= 4.5:1.
+pub fn refine_for_white_text(raw: ThemeColor) -> ThemeColor {
+    let rf = raw.r.to_f64()
+    let gf = raw.g.to_f64()
+    let bf = raw.b.to_f64()
+    let gray = 0.299 * rf + 0.587 * gf + 0.114 * bf
+    let desat = 0.24
+    let dr = rf + (gray - rf) * desat
+    let dg = gf + (gray - gf) * desat
+    let db = bf + (gray - bf) * desat
+
+    let max_c = if dr >= dg && dr >= db { dr } else if dg >= db { dg } else { db }
+    let r1 = dr
+    let g1 = dg
+    let b1 = db
+    if max_c < 72.0 && max_c > 1.0 {
+        let lift = 72.0 / max_c
+        r1 = dr * lift
+        g1 = dg * lift
+        b1 = db * lift
+    } else if max_c <= 1.0 {
+        return ThemeColor.default_neutral()
+    }
+
+    let cur = ThemeColor { r: clamp_u8(r1), g: clamp_u8(g1), b: clamp_u8(b1) }
+    let scale: f64 = 1.0
+    for _ in 0..18 {
+        if contrast_with_white(cur) >= 4.55 {
+            break
+        }
+        scale = scale * 0.9
+        cur = ThemeColor {
+            r: clamp_u8(r1 * scale)
+            g: clamp_u8(g1 * scale)
+            b: clamp_u8(b1 * scale)
+        }
+    }
+    cur
+}
+
+/// Extracts the dominant color from an RGBA8 cover image, slightly desaturated and
+/// contrast-clamped for legibility with white text (>= 4.5:1).
+pub fn extract_dominant_color(rgba: [u8], w: u32, h: u32) -> ThemeColor {
+    let total_px = w.to_u64() * h.to_u64()
+    if total_px == 0 || rgba.len() < total_px * 4 {
+        return ThemeColor.default_neutral()
+    }
+    let stride = if total_px > 1024 { total_px / 1024 } else { 1 }
+    let sum_r: f64 = 0.0
+    let sum_g: f64 = 0.0
+    let sum_b: f64 = 0.0
+    let sum_w: f64 = 0.0
+
+    let fb_r: f64 = 0.0
+    let fb_g: f64 = 0.0
+    let fb_b: f64 = 0.0
+    let fb_n: f64 = 0.0
+
+    let px: u64 = 0
+    while px < total_px {
+        let off = px * 4
+        let r = rgba[off + 0].to_f64()
+        let g = rgba[off + 1].to_f64()
+        let b = rgba[off + 2].to_f64()
+        let a = rgba[off + 3]
+        if a >= 128 {
+            fb_r += r
+            fb_g += g
+            fb_b += b
+            fb_n += 1.0
+
+            let mx = if r >= g && r >= b { r } else if g >= b { g } else { b }
+            let mn = if r <= g && r <= b { r } else if g <= b { g } else { b }
+            let sat = mx - mn
+            if mx >= 32.0 && mn <= 228.0 && sat >= 18.0 {
+                let weight = 1.0 + (sat / 255.0) * 3.0
+                sum_r += r * weight
+                sum_g += g * weight
+                sum_b += b * weight
+                sum_w += weight
+            }
+        }
+        px += stride
+    }
+
+    let raw = if sum_w > 0.0 {
+        ThemeColor {
+            r: clamp_u8(sum_r / sum_w)
+            g: clamp_u8(sum_g / sum_w)
+            b: clamp_u8(sum_b / sum_w)
+        }
+    } else if fb_n > 0.0 {
+        ThemeColor {
+            r: clamp_u8(fb_r / fb_n)
+            g: clamp_u8(fb_g / fb_n)
+            b: clamp_u8(fb_b / fb_n)
+        }
+    } else {
+        ThemeColor.default_neutral()
+    }
+    refine_for_white_text(raw)
+}
+
+pub fn ThemeColor.to_ui(c: ThemeColor, alpha: f32 = 1.0) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, alpha)
+}
+
+pub fn ThemeColor.surface_tint(c: ThemeColor, base: ui.Color, alpha: f32) -> ui.Color {
+    ui.Color.over_srgb(base, ui.Color.srgb(c.r, c.g, c.b, 1.0), alpha)
+}

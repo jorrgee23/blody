@@ -1,8 +1,9 @@
 namespace blody
 
 enum SearchJob {
-    Songs { query: str }
-    Albums { query: str }
+    Songs { seq: u64, query: str }
+    Explore
+    AlbumTracks { album: SavedAlbum }
     Quit
 }
 
@@ -14,7 +15,32 @@ enum PlayerCmd {
     Quit
 }
 
+fn detect_locale() -> ytmusic.Locale needs { std.sys.Env } {
+    if std.sys.Env.var("LC_ALL") is .Some(v) {
+        if !v.trim().is_empty() && v != "C" && v != "POSIX" {
+            return ytmusic.parse_locale_env(v)
+        }
+    }
+    if std.sys.Env.var("LC_MESSAGES") is .Some(v) {
+        if !v.trim().is_empty() && v != "C" && v != "POSIX" {
+            return ytmusic.parse_locale_env(v)
+        }
+    }
+    if std.sys.Env.var("LANG") is .Some(v) {
+        if !v.trim().is_empty() && v != "C" && v != "POSIX" {
+            return ytmusic.parse_locale_env(v)
+        }
+    }
+    if std.sys.Env.var("LANGUAGE") is .Some(v) {
+        if !v.trim().is_empty() {
+            return ytmusic.parse_locale_env(v)
+        }
+    }
+    ytmusic.Locale {}
+}
+
 fn search_worker(
+    locale: ytmusic.Locale,
     jobs: std.sync.Channel<SearchJob>,
     events: std.sync.Channel<Msg>,
 ) needs { http.Client } {
@@ -22,35 +48,42 @@ fn search_worker(
         let job = jobs.recv() catch { _ => break }
         match move job {
             SearchJob.Quit => break
-            SearchJob.Songs { query } => {
-                let res = try { ytmusic.search_songs(query)? }
+            SearchJob.Songs { seq, query } => {
+                let res = try { ytmusic.search_songs(query, locale)? }
                 match move res {
                     .Ok(raw_tracks) => {
                         let out: Vec<SavedTrack> = []
                         for i in 0..raw_tracks.len() {
                             out.push(SavedTrack.from_yt(raw_tracks[i]))
                         }
-                        let _ = events.try_send(Msg.SearchSongsDone { tracks: move out })
+                        let _ = events.try_send(Msg.SearchSongsDone { seq, tracks: move out })
                     }
                     .Err(e) => {
                         let _ = events.try_send(Msg.SearchFailed { detail: e.describe() })
                     }
                 }
             }
-            SearchJob.Albums { query } => {
-                let res = try { ytmusic.search_albums(query)? }
-                match move res {
-                    .Ok(raw_albums) => {
-                        let out: Vec<SavedAlbum> = []
-                        for i in 0..raw_albums.len() {
-                            out.push(SavedAlbum.from_yt(raw_albums[i]))
-                        }
-                        let _ = events.try_send(Msg.SearchAlbumsDone { albums: move out })
-                    }
-                    .Err(e) => {
-                        let _ = events.try_send(Msg.SearchFailed { detail: e.describe() })
+            SearchJob.Explore => {
+                let res = try { ytmusic.explore_albums(locale)? }
+                let out: Vec<SavedAlbum> = []
+                if move res is .Ok(raw_albums) {
+                    for i in 0..raw_albums.len() {
+                        out.push(SavedAlbum.from_yt(raw_albums[i]))
                     }
                 }
+                let _ = events.try_send(Msg.ExploreLoaded { albums: move out })
+            }
+            SearchJob.AlbumTracks { album } => {
+                let res = try {
+                    ytmusic.get_album_tracks(album.browse_id, album.title, album.artist, album.thumb_url, locale)?
+                }
+                let out: Vec<SavedTrack> = []
+                if move res is .Ok(raw_tracks) {
+                    for i in 0..raw_tracks.len() {
+                        out.push(SavedTrack.from_yt(raw_tracks[i]))
+                    }
+                }
+                let _ = events.try_send(Msg.AlbumTracksLoaded { browse_id: album.browse_id, tracks: move out })
             }
         }
     }
@@ -63,7 +96,7 @@ fn player_worker(
     let speaker_opt: Option<sound.Speaker> = match (try { sound.Speaker.open()? }) {
         .Ok(sp) => .Some(move sp)
         .Err(_) => {
-            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Audio device unavailable" })
+            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Audio no disponible" })
             .None
         }
     }
@@ -95,12 +128,12 @@ fn player_worker(
             PlayerCmd.Seek { target_ms: _ } => {}
             PlayerCmd.Play { track } => {
                 paused = false
-                let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Resolving stream..." })
+                let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Conectando..." })
                 let stream_res = try { ytmusic.resolve_stream(track.id)? }
                 let stream = match move stream_res {
                     .Ok(st) => move st
                     .Err(e) => {
-                        let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Stream error: ${e.describe()}" })
+                        let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: ${e.describe()}" })
                         continue
                     }
                 }
@@ -112,7 +145,7 @@ fn player_worker(
                     let dec = match move dec_res {
                         .Ok(d) => move d
                         .Err(_) => {
-                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Opus decoder init failed" })
+                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error decodificador Opus" })
                             continue
                         }
                     }
@@ -231,17 +264,20 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
         covers.queue_missing(np.thumb_url, req_ch)
     }
     match s.page {
-        Page.Home => {
-            for i in 0..s.library.recent.len() {
-                covers.queue_missing(s.library.recent[i].thumb_url, req_ch)
+        Page.Explore => {
+            for i in 0..s.explore_albums.len() {
+                covers.queue_missing(s.explore_albums[i].thumb_url, req_ch)
+            }
+        }
+        Page.AlbumDetail { album } => {
+            covers.queue_missing(album.thumb_url, req_ch)
+            for i in 0..s.album_tracks.len() {
+                covers.queue_missing(s.album_tracks[i].thumb_url, req_ch)
             }
         }
         Page.Search => {
             for i in 0..s.song_results.len() {
                 covers.queue_missing(s.song_results[i].thumb_url, req_ch)
-            }
-            for i in 0..s.album_results.len() {
-                covers.queue_missing(s.album_results[i].thumb_url, req_ch)
             }
         }
         Page.Liked => {
@@ -249,11 +285,7 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
                 covers.queue_missing(s.library.liked[i].thumb_url, req_ch)
             }
         }
-        Page.Albums => {
-            for i in 0..s.album_results.len() {
-                covers.queue_missing(s.album_results[i].thumb_url, req_ch)
-            }
-        }
+        Page.Playlists => {}
         Page.Playlist { index } => {
             if index < s.library.playlists.len() {
                 let pl = s.library.playlists[index]
@@ -284,48 +316,60 @@ pub fn main() -> u8 {
         let cover_ready: std.sync.Channel<CoverReady> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move cover_ready)
 
+        let locale = detect_locale()
+        let locale_label = "${locale.hl}/${locale.gl}"
         let init_lib = load_library()
-        let state = State { library: move init_lib }
+        let state = State {
+            library: move init_lib
+            locale_label: locale_label
+        }
         let covers = Covers.new()
 
         scope {
-            let t_search = fork { search_worker(search_ch, ui_events) }
+            let t_search = fork { search_worker(locale, search_ch, ui_events) }
             let t_player = fork { player_worker(player_ch, ui_events) }
             let t_covers = fork { cover_worker(cover_reqs, cover_ready) }
+
+            // Immediately load localized popular albums for Explorar
+            let _ = search_ch.try_send(SearchJob.Explore)
 
             let runner = ui.app.Runner.open<ui.app.Main, Msg>()
             defer runner.close()
 
             loop {
-                // Drain background worker events into UI state
                 while ui_events.try_recv() is .Ok(ev) {
                     on(mut state, move ev, mut ui.Cmds.new<Msg>())
                     runner.invalidate(ui.app.MAIN)
                 }
 
-                // Upload freshly decoded cover art images to the GPU window
                 while cover_ready.try_recv() is .Ok(cov) {
                     let uploaded = ui.ImageId.none()
                     let _ = runner.with_window(ui.app.MAIN) { mut w =>
                         uploaded = w.upload_image(cov.pixels, cov.w.to_u64(), cov.h.to_u64())
                     }
                     if uploaded != ui.ImageId.none() {
-                        covers.put(cov.url, uploaded)
+                        let is_now = if state.now_playing is .Some(np) { np.thumb_url == cov.url } else { false }
+                        let color = cov.color
+                        covers.put(cov.url, uploaded, color)
+                        if is_now {
+                            state.accent = color
+                        }
                         runner.invalidate(ui.app.MAIN)
                     }
                 }
 
-                // Queue any missing cover art for visible tracks/albums
                 queue_visible_covers(state, mut covers, cover_reqs)
 
-                // Dispatch outgoing intents to workers
-                if std.mem.take(mut state.pending_search) is .Some((q, kind)) {
-                    match kind {
-                        SearchKind.Songs => { let _ = search_ch.try_send(SearchJob.Songs { query: move q }) }
-                        SearchKind.Albums => { let _ = search_ch.try_send(SearchJob.Albums { query: move q }) }
-                    }
+                if std.mem.take(mut state.pending_search) is .Some((seq, q)) {
+                    let _ = search_ch.try_send(SearchJob.Songs { seq, query: move q })
+                }
+                if std.mem.take(mut state.pending_album_load) is .Some(album) {
+                    let _ = search_ch.try_send(SearchJob.AlbumTracks { album: move album })
                 }
                 if std.mem.take(mut state.pending_play) is .Some(track) {
+                    if covers.get_color(track.thumb_url) is .Some(col) {
+                        state.accent = col
+                    }
                     let _ = player_ch.try_send(PlayerCmd.Play { track: move track })
                 }
                 if state.pending_toggle_pause {
@@ -346,7 +390,7 @@ pub fn main() -> u8 {
                 let alive = runner.next(
                     mut state,
                     { _s, mut sh =>
-                        sh.window(ui.app.MAIN, "Blody", 1220.0, 780.0)
+                        sh.window(ui.app.MAIN, "Blody", 1280.0, 800.0)
                         sh.every("pump", std.time.millis(50), Msg.Tick)
                     },
                     { _wid, s, mut v => draw(s, covers, mut v) },

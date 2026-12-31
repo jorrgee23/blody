@@ -8,6 +8,23 @@ test "parse_duration_sec parses mm:ss and hh:mm:ss" {
     assert(parse_duration_sec("bad") == 0)
 }
 
+test "parse_locale_env extracts language and region from OS LANG" {
+    let es = parse_locale_env("es_ES.UTF-8")
+    assert(es.hl == "es")
+    assert(es.gl == "ES")
+    let br = parse_locale_env("pt_BR.UTF-8")
+    assert(br.hl == "pt")
+    assert(br.gl == "BR")
+    let c = parse_locale_env("C")
+    assert(c.hl == "en")
+    assert(c.gl == "US")
+}
+
+test "upgrade_thumb_url upgrades googleusercontent to 480x480" {
+    let u = "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"
+    assert(upgrade_thumb_url(u) == "https://lh3.googleusercontent.com/abc=w480-h480-c-l90-rj")
+}
+
 test "parse_search_songs extracts track metadata" {
     let sample = """
         {"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abc123XYZ"},"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/small"},{"url":"https://lh3.googleusercontent.com/large"}]}}},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Instant Crush"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"Random Access Memories"},{"text":" • "},{"text":"5:37"}]}}}]}}]}}]}}}}]}}}
