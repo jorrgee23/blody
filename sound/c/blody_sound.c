@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BL_SAMPLE_RATE 48000
+#define BL_SAMPLE_RATE 44100
 #define BL_CHANNELS 2
 
 typedef struct BlSpeaker {

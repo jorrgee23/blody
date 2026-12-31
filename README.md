@@ -7,7 +7,7 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 ## Architecture
 
 - **`ytmusic/`** — 100% native Blood YouTube Music InnerTube client (`http` + `tls.awslc` + `std.json`). Uses `WEB_REMIX` for song/album search and `ANDROID_VR` / `VISIONOS` with `visitor_id` for direct unauthenticated audio stream resolution.
-- **`sound/`** — Cross-platform audio engine in Blood + minimal C FFI over [`miniaudio`](https://github.com/mackron/miniaudio) (PipeWire/PulseAudio/ALSA on Linux, WASAPI on Windows), pure-Blood streaming WebM/EBML demuxer (`sound/webm.blood`), and built-in portable C99 [`libopus`](https://opus-codec.org/) decoder. **Zero external runtime dependencies (`ffmpeg` / `yt-dlp` not required).**
+- **`sound/`** — Cross-platform audio engine in Blood + minimal C FFI over [`miniaudio`](https://github.com/mackron/miniaudio) (PipeWire/PulseAudio/ALSA on Linux, WASAPI on Windows), built-in single-header AAC-LC decoder (`sound/c/uaac.h` for HLS streaming with full 0%–100% seeking), plus a pure-Blood WebM/EBML demuxer (`sound/webm.blood`) and vendored portable C99 [`libopus`](https://opus-codec.org/) decoder. **Zero external runtime dependencies (`ffmpeg` / `yt-dlp` not required).**
 - **`app/blody/`** — Native GPU-accelerated Spotify-style desktop UI built on Blood's `pkg/ui` (Vulkan + Wayland/XCB on Linux, Direct3D 12 + Win32 on Windows), with local persistent library (`Liked Songs`, `Recently Played`, `Playlists`, `Albums`) stored in `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows).
 
 ## Current Features (v0.1)

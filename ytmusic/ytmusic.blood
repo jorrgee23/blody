@@ -100,12 +100,27 @@ pub struct AudioStream {
     pub client_name: str
 }
 
+@derive(Eq)
+pub struct HlsSegment {
+    pub url: str
+    pub start_ms: u64
+    pub duration_ms: u64
+}
+
+pub struct HlsStream {
+    pub segments: Vec<HlsSegment>
+    pub total_ms: u64
+    pub user_agent: str
+    pub bitrate: u64
+}
+
 pub const FILTER_SONG: str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
 pub const FILTER_ALBUM: str = "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
 
 const ORIGIN_YTM: str = "https://music.youtube.com"
 const REFERER_YTM: str = "https://music.youtube.com/"
 const UA_WEB: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+const UA_IOS: str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 const UA_VR_165: str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 const UA_VR_161: str = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)"
 const UA_VR_143: str = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)"
@@ -189,6 +204,19 @@ fn make_browse_body(browse_id: str, locale: Locale) -> str {
     out.to_str() catch { _ => "{}" }
 }
 
+fn make_ios_player_body(video_id: str, visitor_data: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(384)
+    out.push_str("{\"context\":{\"client\":{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\",\"gl\":\"US\"")
+    if !visitor_data.is_empty() {
+        out.push_str(",\"visitorData\":")
+        out.push_str(json_escape(visitor_data))
+    }
+    out.push_str("}},\"videoId\":")
+    out.push_str(json_escape(video_id))
+    out.push_str(",\"contentCheckOk\":true,\"racyCheckOk\":true}")
+    out.to_str() catch { _ => "{}" }
+}
+
 fn make_vr_player_body(video_id: str, client_version: str, user_agent: str, visitor_data: str) -> str {
     let out = std.bytes.Bytes.with_capacity(448)
     out.push_str("{\"context\":{\"client\":{\"clientName\":\"ANDROID_VR\",\"clientVersion\":")
@@ -268,14 +296,159 @@ pub fn fetch_visitor_data() -> str needs { http.Client } {
     jstr(rc, "visitorData")
 }
 
-pub fn fetch_range(url: str, user_agent: str, start: u64, end_inclusive: u64) -> Vec<u8> needs { http.Client } fails { Error } {
-    let range_hdr = "bytes=$start-$end_inclusive"
+pub fn fetch_url(url: str, user_agent: str) -> Vec<u8> needs { http.Client } fails { Error } {
     let req0 = http.ClientRequest.get(url)
         .with_max_response_bytes(16 * 1024 * 1024)
     let req = try {
-        req0
-            .with_header("User-Agent", user_agent)?
-            .with_header("Range", range_hdr)?
+        req0.with_header("User-Agent", user_agent)?
+    } catch {
+        _ => fail Error.Http { detail: "invalid header" }
+    }
+    let resp = http.Client.execute(req) catch {
+        e => fail Error.Http { detail: e.describe() }
+    }
+    if !resp.is_ok() {
+        fail Error.Http { detail: "GET failed" }
+    }
+    resp.bytes().to_vec()
+}
+
+/// Extracts the highest-quality audio-only media playlist URI from a YouTube HLS master manifest.
+pub fn parse_hls_master_audio_url(m3u8: str) -> Option<str> {
+    let lines = m3u8.lines()
+    let best: Option<str> = .None
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("#EXT-X-MEDIA:") {
+            if line.contains("URI=\"") {
+                let start_idx = (line.find("URI=\"") catch { _ => continue }) + 5
+                let rest = line[start_idx..line.len()].clone()
+                let end_idx = rest.find("\"") catch { _ => continue }
+                let uri = rest[0..end_idx].clone()
+                if uri.starts_with("http") {
+                    best = .Some(uri)
+                }
+            }
+        }
+    }
+    best
+}
+
+fn parse_extinf_ms(line: str) -> u64 {
+    if !line.starts_with("#EXTINF:") {
+        return 7000
+    }
+    let rest = line[8..line.len()].clone()
+    let num_s = rest.split(",")[0].trim()
+    let sec = std.num.parse_f64(num_s) catch { _ => return 7000 }
+    if sec <= 0.0 { 7000 } else { (sec * 1000.0 + 0.5).to_u64() }
+}
+
+/// Parses an HLS media playlist into timed audio segments.
+pub fn parse_hls_media_playlist(m3u8: str) -> Vec<HlsSegment> {
+    let lines = m3u8.lines()
+    let segs: Vec<HlsSegment> = []
+    let cur_ms: u64 = 0
+    let pending_dur: u64 = 7000
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("#EXTINF:") {
+            pending_dur = parse_extinf_ms(line)
+        } else if line.starts_with("http") {
+            segs.push(HlsSegment {
+                url: line
+                start_ms: cur_ms
+                duration_ms: pending_dur
+            })
+            cur_ms += pending_dur
+            pending_dur = 7000
+        }
+    }
+    segs
+}
+
+/// O(1)-ish lookup returning `(segment_index, skip_ms_within_segment)` for exact seeking.
+pub fn lookup_hls_segment(segments: [HlsSegment], target_ms: u64) -> Option<(u64, u64)> {
+    if segments.is_empty() {
+        return .None
+    }
+    for i in 0..segments.len() {
+        let seg = segments[i]
+        let seg_end = seg.start_ms + seg.duration_ms
+        if target_ms < seg_end || i + 1 == segments.len() {
+            let skip = if target_ms > seg.start_ms { target_ms - seg.start_ms } else { 0 }
+            return .Some((i, skip))
+        }
+    }
+    .Some((0, 0))
+}
+
+/// Resolves a fully seekable YouTube Music HLS AAC-LC audio-only stream via VISIONOS 1.02.
+/// Every segment returns HTTP 200 across 0%..100% with no PO-token or 1 MB cap.
+pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Error } {
+    let visitor = fetch_visitor_data()
+    let raw = post_json(
+        "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+        make_vision_player_body(video_id, visitor),
+        UA_VISION,
+        "101",
+        "1.02",
+        false,
+        visitor,
+        "en-US,en;q=0.9",
+    )?
+    let root = std.json.Cursor.new(raw)
+    if jfield(root, "playabilityStatus") is .Some(ps) {
+        let status = jstr(ps, "status")
+        if !status.is_empty() && status != "OK" {
+            fail Error.Unplayable { status: status, reason: jstr(ps, "reason") }
+        }
+    }
+    let duration_sec: u64 = 0
+    if jfield(root, "videoDetails") is .Some(vd) {
+        let len_s = jstr(vd, "lengthSeconds")
+        duration_sec = std.num.parse_u64(len_s) catch { _ => 0 }
+    }
+    let .Some(sd) = jfield(root, "streamingData") else {
+        fail Error.NoAudioStream
+    }
+    let hls_url = jstr(sd, "hlsManifestUrl")
+    if hls_url.is_empty() {
+        fail Error.NoAudioStream
+    }
+    let master_bytes = fetch_url(hls_url, UA_VISION)?
+    let master_txt = std.text.from_utf8_slice(master_bytes) catch {
+        _ => fail Error.Json { detail: "invalid HLS master UTF-8" }
+    }
+    let .Some(audio_url) = parse_hls_master_audio_url(master_txt) else {
+        fail Error.NoAudioStream
+    }
+    let media_bytes = fetch_url(audio_url, UA_VISION)?
+    let media_txt = std.text.from_utf8_slice(media_bytes) catch {
+        _ => fail Error.Json { detail: "invalid HLS media UTF-8" }
+    }
+    let segments = parse_hls_media_playlist(media_txt)
+    if segments.is_empty() {
+        fail Error.NoAudioStream
+    }
+    let last = segments[segments.len() - 1]
+    let computed_ms = last.start_ms + last.duration_ms
+    let total_ms = if duration_sec > 0 { duration_sec * 1000 } else { computed_ms }
+    HlsStream {
+        segments: move segments
+        total_ms: total_ms
+        user_agent: UA_VISION.clone()
+        bitrate: 128000
+    }
+}
+
+pub fn fetch_range(url: str, user_agent: str, start: u64, end_inclusive: u64) -> Vec<u8> needs { http.Client } fails { Error } {
+    let sep = if url.contains("?") { "&" } else { "?" }
+    let ranged_url = "$url${sep}range=$start-$end_inclusive"
+    let req0 = http.ClientRequest.get(ranged_url)
+        .with_max_response_bytes(16 * 1024 * 1024)
+    let req = try {
+        req0.with_header("User-Agent", user_agent)?
     } catch {
         _ => fail Error.Http { detail: "invalid range header" }
     }
@@ -385,8 +558,39 @@ pub fn get_album_tracks(browse_id: str, album_title: str, album_artist: str, alb
 }
 
 pub fn resolve_stream(video_id: str) -> AudioStream needs { http.Client } fails { Error } {
-    let visitor = fetch_visitor_data()
     let url = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+    let fallback_ios: Option<AudioStream> = .None
+
+    // 1. Prefer IOS 20.10.4 (supports full 0..100% HTTP range seeking) and verify mid-stream range
+    for _ in 0..3 {
+        let visitor = fetch_visitor_data()
+        let ri = try {
+            let raw = post_json(url, make_ios_player_body(video_id, visitor), UA_IOS, "5", "20.10.4", false, visitor, "en-US,en;q=0.9")?
+            parse_player_stream(raw, UA_IOS, "IOS")?
+        }
+        if ri is .Ok(stream) {
+            if stream.content_length > 4096 {
+                let mid = stream.content_length / 2
+                let probe = try { fetch_range(stream.url, stream.user_agent, mid, mid + 1023)? }
+                if probe is .Ok(bytes) {
+                    if !bytes.is_empty() {
+                        return stream
+                    }
+                }
+            } else {
+                return stream
+            }
+            if fallback_ios.is_none() {
+                fallback_ios = .Some(move stream)
+            }
+        }
+    }
+    if move fallback_ios is .Some(st) {
+        return st
+    }
+
+    // 2. Fallback clients (may restrict arbitrary mid-stream seeking)
+    let visitor = fetch_visitor_data()
     let r0 = try {
         let raw = post_json(url, make_vr_player_body(video_id, "1.65.10", UA_VR_165, visitor), UA_VR_165, "28", "1.65.10", false, visitor, "en-US,en;q=0.9")?
         parse_player_stream(raw, UA_VR_165, "ANDROID_VR_165")?

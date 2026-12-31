@@ -1,6 +1,6 @@
 namespace sound
 
-pub const SAMPLE_RATE: u64 = 48000
+pub const SAMPLE_RATE: u64 = 44100
 pub const DEFAULT_BUFFER_FRAMES: u32 = 32768
 
 pub enum Error {
@@ -20,6 +20,40 @@ pub shareable extern service AudioSys {
     fn opus_create() -> u64 = "bl_opus_create"
     fn opus_decode(handle: u64, packet: [u8], mut pcm_out: [f32]) -> i32 = "bl_opus_decode"
     fn opus_destroy(handle: u64) = "bl_opus_destroy"
+    fn aac_create() -> u64 = "bl_aac_create"
+    fn aac_flush(handle: u64) = "bl_aac_flush"
+    fn aac_decode_step(handle: u64, data: [u8], mut pcm_out: [f32], mut bytes_consumed: u64) -> i32 = "bl_aac_decode_step"
+    fn aac_destroy(handle: u64) = "bl_aac_destroy"
+}
+
+pub linear struct AacDecoder {
+    priv handle: u64
+}
+
+pub fn AacDecoder.open() -> AacDecoder needs { AudioSys } fails { Error } {
+    let h = AudioSys.aac_create()
+    if h == 0 {
+        fail Error.DecoderOpenFailed
+    }
+    AacDecoder { handle: h }
+}
+
+pub fn AacDecoder.flush(d: AacDecoder) needs { AudioSys } {
+    AudioSys.aac_flush(d.handle)
+}
+
+/// Decodes one ADTS AAC-LC frame into interleaved stereo f32 samples (44.1 kHz).
+/// Returns `(stereo_frames, bytes_consumed)`.
+pub fn AacDecoder.decode_step(d: AacDecoder, data: [u8], mut pcm_out: [f32]) -> (u64, u64) needs { AudioSys } {
+    let consumed: u64 = 0
+    let n = AudioSys.aac_decode_step(d.handle, data, mut pcm_out, mut consumed)
+    let frames: u64 = if n <= 0 { 0 } else { n.to_u64() }
+    (frames, consumed)
+}
+
+pub fn AacDecoder.close(move d: AacDecoder) needs { AudioSys } {
+    let AacDecoder { handle } = move d
+    AudioSys.aac_destroy(handle)
 }
 
 pub linear struct OpusDecoder {

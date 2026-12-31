@@ -25,6 +25,42 @@ test "upgrade_thumb_url upgrades googleusercontent to 480x480" {
     assert(upgrade_thumb_url(u) == "https://lh3.googleusercontent.com/abc=w480-h480-c-l90-rj")
 }
 
+test "HLS master and media playlist parsing and seek lookup" {
+    let master = """
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=AUDIO,URI="https://example.com/low.m3u8"
+        #EXT-X-MEDIA:TYPE=AUDIO,URI="https://example.com/high.m3u8"
+        """
+    let au = parse_hls_master_audio_url(master)
+    assert(au.is_some())
+    if au is .Some(u) {
+        assert(u == "https://example.com/high.m3u8")
+    }
+
+    let media = """
+        #EXTM3U
+        #EXTINF:7.0,
+        https://example.com/seg0.aac
+        #EXTINF:7.0,
+        https://example.com/seg1.aac
+        #EXTINF:3.5,
+        https://example.com/seg2.aac
+        """
+    let segs = parse_hls_media_playlist(media)
+    assert(segs.len() == 3)
+    assert(segs[0].start_ms == 0)
+    assert(segs[1].start_ms == 7000)
+    assert(segs[2].start_ms == 14000)
+    assert(segs[2].duration_ms == 3500)
+
+    let l = lookup_hls_segment(segs, 9500)
+    assert(l.is_some())
+    if l is .Some((idx, skip)) {
+        assert(idx == 1)
+        assert(skip == 2500)
+    }
+}
+
 test "parse_search_songs extracts track metadata" {
     let sample = """
         {"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abc123XYZ"},"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/small"},{"url":"https://lh3.googleusercontent.com/large"}]}}},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Instant Crush"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"Random Access Memories"},{"text":" • "},{"text":"5:37"}]}}}]}}]}}]}}}}]}}}

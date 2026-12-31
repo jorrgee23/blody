@@ -17,69 +17,55 @@ pub fn main() -> u8 {
             }
         }
         let _ = std.sys.Stdio.write_out("Found ${tracks.len()} tracks:\n") catch { _ => () }
-        let limit = if tracks.len() < 5 { tracks.len() } else { 5 }
-        for i in 0..limit {
-            let t = tracks[i]
-            let _ = std.sys.Stdio.write_out("  [${t.id}] ${t.title} — ${t.artist} (${t.album}, ${t.duration_sec}s)\n") catch { _ => () }
-        }
         if tracks.len() > 0 {
             let first = tracks[0]
-            let _ = std.sys.Stdio.write_out("\nResolving audio stream for ${first.id}...\n") catch { _ => () }
-            let stream = ytmusic.resolve_stream(first.id) catch {
+            let _ = std.sys.Stdio.write_out("  [${first.id}] ${first.title} — ${first.artist} (${first.duration_sec}s)\n") catch { _ => () }
+            let hls = ytmusic.resolve_hls(first.id) catch {
                 e => {
-                    let _ = std.sys.Stdio.write_out("Stream resolve failed: ${e.describe()}\n") catch { _ => () }
+                    let _ = std.sys.Stdio.write_out("HLS resolve failed: ${e.describe()}\n") catch { _ => () }
                     return 2
                 }
             }
-            let url_preview = if stream.url.len() > 80 { stream.url[0..80].clone() } else { stream.url.clone() }
-            let _ = std.sys.Stdio.write_out("OK! client=${stream.client_name} itag=${stream.itag} bitrate=${stream.bitrate} mime=${stream.mime_type}\nurl=${url_preview}...\n") catch { _ => () }
-            // Test downloading first 64KB directly in Blood
-            let chunk = ytmusic.fetch_range(stream.url, stream.user_agent, 0, 65535) catch {
-                e => {
-                    let _ = std.sys.Stdio.write_out("Range download failed: ${e.describe()}\n") catch { _ => () }
+            let _ = std.sys.Stdio.write_out("HLS OK! ${hls.segments.len()} segments, total=${hls.total_ms} ms\n") catch { _ => () }
+            let dec = sound.AacDecoder.open() catch {
+                _ => {
+                    let _ = std.sys.Stdio.write_out("AacDecoder.open failed\n") catch { _ => () }
                     return 3
                 }
             }
-            let b0 = if chunk.len() > 0 { chunk[0].to_u64() } else { 0 }
-            let b1 = if chunk.len() > 1 { chunk[1].to_u64() } else { 0 }
-            let b2 = if chunk.len() > 2 { chunk[2].to_u64() } else { 0 }
-            let b3 = if chunk.len() > 3 { chunk[3].to_u64() } else { 0 }
-            let _ = std.sys.Stdio.write_out("Downloaded ${chunk.len()} bytes! Magic: $b0 $b1 $b2 $b3 (WebM EBML = 26 69 223 163)\n") catch { _ => () }
-            // Verify pure-Blood WebM demux + native libopus decode on real YouTube bytes!
-            let dec = sound.OpusDecoder.open() catch {
-                _ => {
-                    let _ = std.sys.Stdio.write_out("OpusDecoder.open failed\n") catch { _ => () }
-                    return 4
-                }
-            }
             defer dec.close()
-            let demux = sound.WebmDemuxer.new()
-            demux.push(chunk)
-            let pcm: Vec<f32> = Vec.filled(5760 * 2, 0.0)
-            let packets: u64 = 0
-            let total_frames: u64 = 0
-            while demux.next_packet() is .Some(pkt) {
-                let f = dec.decode(pkt, mut pcm.items.slice_mut(0, pcm.len()))
-                if f > 0 {
-                    packets += 1
-                    total_frames += f
+            let pcm: Vec<f32> = Vec.filled(2048 * 2, 0.0)
+
+            let points: Vec<(str, u64)> = [
+                ("0%", 0),
+                ("50%", hls.total_ms / 2),
+                ("95%", (hls.total_ms * 95) / 100),
+            ]
+            for p in 0..points.len() {
+                let (label, target_ms) = points[p]
+                let .Some((seg_i, skip_ms)) = ytmusic.lookup_hls_segment(hls.segments, target_ms) else { continue }
+                let seg = hls.segments[seg_i]
+                let bytes = ytmusic.fetch_url(seg.url, hls.user_agent) catch {
+                    e => {
+                        let _ = std.sys.Stdio.write_out("FAIL $label seg[$seg_i]: ${e.describe()}\n") catch { _ => () }
+                        return 4
+                    }
                 }
+                dec.flush()
+                let off: u64 = 0
+                let frames_total: u64 = 0
+                let aac_pkts: u64 = 0
+                while off < bytes.len() {
+                    let (f, c) = dec.decode_step(bytes[off..bytes.len()], mut pcm.items.slice_mut(0, pcm.len()))
+                    if c == 0 { break }
+                    off += c
+                    if f > 0 {
+                        frames_total += f
+                        aac_pkts += 1
+                    }
+                }
+                let _ = std.sys.Stdio.write_out("OK $label @ ${target_ms}ms (seg[$seg_i], skip=${skip_ms}ms): ${bytes.len()}B -> $aac_pkts AAC frames -> $frames_total PCM samples (${frames_total * 1000 / 44100} ms)\n") catch { _ => () }
             }
-            let _ = std.sys.Stdio.write_out("Decoded $packets Opus packets -> $total_frames stereo PCM frames at 48kHz (${total_frames * 1000 / 48000} ms of audio)!\n") catch { _ => () }
-        }
-        let es = ytmusic.parse_locale_env("es_ES.UTF-8")
-        let _ = std.sys.Stdio.write_out("\nExploring popular albums (${es.hl}/${es.gl})...\n") catch { _ => () }
-        let albums = ytmusic.explore_albums(es) catch { _ => [] }
-        let _ = std.sys.Stdio.write_out("Found ${albums.len()} Explore albums:\n") catch { _ => () }
-        let alim = if albums.len() < 8 { albums.len() } else { 8 }
-        for i in 0..alim {
-            let a = albums[i]
-            let _ = std.sys.Stdio.write_out("  [${a.browse_id}] ${a.title} — ${a.artist} (${a.year})\n") catch { _ => () }
-        }
-        if albums.len() > 0 {
-            let a0 = albums[0]
-            let trks = ytmusic.get_album_tracks(a0.browse_id, a0.title, a0.artist, a0.thumb_url, es) catch { _ => [] }
-            let _ = std.sys.Stdio.write_out("  -> First album has ${trks.len()} tracks\n") catch { _ => () }
         }
     }
     0

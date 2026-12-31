@@ -1,30 +1,58 @@
 namespace sound
 
+@derive(Copy, Eq)
+pub struct CuePoint {
+    pub time_ms: u64
+    pub byte_offset: u64
+}
+
 /// Streaming WebM / Matroska (EBML) demuxer that extracts raw Opus packets
-/// from `SimpleBlock` (0xA3) and `Block` (0xA1) elements inside `Segment` / `Cluster`.
+/// from `SimpleBlock` (0xA3) and `Block` (0xA1) elements inside `Segment` / `Cluster`,
+/// and parses the `Cues` (0x1C53BB6B) seek table for exact cluster-aligned seeking.
 pub struct WebmDemuxer {
     priv buf: Vec<u8> = []
     priv pos: u64 = 0
+    priv abs_consumed: u64 = 0
+    priv seg_data_offset: u64 = 0
     priv skip_rem: u64 = 0
     priv need_resync: bool = false
+    pub cues: Vec<CuePoint> = []
 }
 
 pub fn WebmDemuxer.new() -> WebmDemuxer {
     WebmDemuxer {}
 }
 
-/// Creates a demuxer positioned mid-stream (e.g. after a byte-range seek).
+/// Creates a demuxer positioned mid-stream (e.g. after a fallback byte-range seek).
 /// It scans forward until the next Matroska/WebM `Cluster` magic (`1F 43 B6 75`).
 pub fn WebmDemuxer.new_resync() -> WebmDemuxer {
     WebmDemuxer { need_resync: true }
 }
 
+/// Finds the last `CuePoint` with `time_ms <= target_ms` (or the first cue if earlier).
+pub fn WebmDemuxer.lookup_seek(cues: [CuePoint], target_ms: u64) -> Option<CuePoint> {
+    if cues.is_empty() {
+        return .None
+    }
+    let best = cues[0]
+    for i in 0..cues.len() {
+        if cues[i].time_ms <= target_ms {
+            best = cues[i]
+        } else {
+            break
+        }
+    }
+    .Some(best)
+}
+
 pub fn WebmDemuxer.push(mut d: WebmDemuxer, chunk: [u8]) {
     if d.pos > 0 && (d.pos >= 32768 || d.pos == d.buf.len()) {
         if d.pos >= d.buf.len() {
+            d.abs_consumed += d.buf.len()
             d.buf.clear()
             d.pos = 0
         } else {
+            d.abs_consumed += d.pos
             let tail = d.buf.slice(d.pos, d.buf.len())
             d.buf = move tail
             d.pos = 0
@@ -93,6 +121,77 @@ fn read_ebml_size(data: [u8], pos: u64) -> Option<(u64, u64, bool)> {
     .Some((val, len, unknown))
 }
 
+fn read_be_uint(data: [u8], start: u64, len: u64) -> u64 {
+    let val: u64 = 0
+    let n = if len > 8 { 8 } else { len }
+    for i in 0..n {
+        if start + i < data.len() {
+            val = (val << 8) | data[start + i].to_u64()
+        }
+    }
+    val
+}
+
+fn parse_cues_block(data: [u8], start: u64, end: u64, seg_data_offset: u64, mut out: Vec<CuePoint>) {
+    let p = start
+    while p < end {
+        let .Some((id, id_len)) = read_ebml_id(data, p) else { break }
+        let .Some((sz, sz_len, unk)) = read_ebml_size(data, p + id_len) else { break }
+        let body_start = p + id_len + sz_len
+        if unk || body_start + sz > end {
+            break
+        }
+        let body_end = body_start + sz
+        if id == 0xBB {
+            // CuePoint
+            let has_time = false
+            let cue_time: u64 = 0
+            let has_pos = false
+            let cluster_pos: u64 = 0
+            let cp = body_start
+            while cp < body_end {
+                let .Some((cid, cid_len)) = read_ebml_id(data, cp) else { break }
+                let .Some((csz, csz_len, cunk)) = read_ebml_size(data, cp + cid_len) else { break }
+                let cbody = cp + cid_len + csz_len
+                if cunk || cbody + csz > body_end {
+                    break
+                }
+                if cid == 0xB3 {
+                    // CueTime
+                    cue_time = read_be_uint(data, cbody, csz)
+                    has_time = true
+                } else if cid == 0xB7 {
+                    // CueTrackPositions
+                    let tp = cbody
+                    let tp_end = cbody + csz
+                    while tp < tp_end {
+                        let .Some((tid, tid_len)) = read_ebml_id(data, tp) else { break }
+                        let .Some((tsz, tsz_len, tunk)) = read_ebml_size(data, tp + tid_len) else { break }
+                        let tbody = tp + tid_len + tsz_len
+                        if tunk || tbody + tsz > tp_end {
+                            break
+                        }
+                        if tid == 0xF1 {
+                            // CueClusterPosition
+                            cluster_pos = read_be_uint(data, tbody, tsz)
+                            has_pos = true
+                        }
+                        tp = tbody + tsz
+                    }
+                }
+                cp = cbody + csz
+            }
+            if has_time && has_pos {
+                out.push(CuePoint {
+                    time_ms: cue_time
+                    byte_offset: seg_data_offset + cluster_pos
+                })
+            }
+        }
+        p = body_end
+    }
+}
+
 /// Extracts the next raw Opus packet from the buffered WebM bytes, or `.None` if more bytes are needed.
 pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
     loop {
@@ -157,8 +256,27 @@ pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
         }
         let header_len = id_len + size_len
 
-        // Master container elements we descend into: Segment, Cluster, BlockGroup
-        if id == 0x18538067 || id == 0x1F43B675 || id == 0xA0 {
+        // Record Segment data offset so Cues cluster positions resolve to exact file byte offsets
+        if id == 0x18538067 {
+            d.seg_data_offset = d.abs_consumed + d.pos + header_len
+            d.pos += header_len
+            continue
+        }
+
+        // Cues (0x1C53BB6B): parse seek table for exact cluster-aligned seeking
+        if id == 0x1C53BB6B && !unknown && size > 0 && size <= 1024 * 1024 {
+            let cues_start = d.pos + header_len
+            let cues_end = cues_start + size
+            if cues_end > d.buf.len() {
+                return .None
+            }
+            parse_cues_block(d.buf, cues_start, cues_end, d.seg_data_offset, mut d.cues)
+            d.pos = cues_end
+            continue
+        }
+
+        // Master container elements we descend into: Cluster, BlockGroup
+        if id == 0x1F43B675 || id == 0xA0 {
             d.pos += header_len
             continue
         }
@@ -170,20 +288,17 @@ pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
                 continue
             }
             if size > 262144 {
-                // Corrupt header after mid-stream cut: resync to next Cluster
                 d.need_resync = true
                 d.pos += 1
                 continue
             }
             if d.pos + header_len + size > d.buf.len() {
-                // Wait for the rest of this block in the next HTTP chunk
                 return .None
             }
             let block_start = d.pos + header_len
             let block_end = block_start + size
             d.pos = block_end
 
-            // Track number VINT + 2-byte timecode + 1-byte flags
             let .Some((_, trk_len, _)) = read_ebml_size(d.buf, block_start) else {
                 continue
             }

@@ -129,7 +129,7 @@ fn player_worker(
             PlayerCmd.Play { track } => {
                 paused = false
                 let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Conectando..." })
-                let stream_res = try { ytmusic.resolve_stream(track.id)? }
+                let stream_res = try { ytmusic.resolve_hls(track.id)? }
                 let stream = match move stream_res {
                     .Ok(st) => move st
                     .Err(e) => {
@@ -138,14 +138,14 @@ fn player_worker(
                     }
                 }
 
-                let total_ms = if stream.duration_sec > 0 { stream.duration_sec * 1000 } else { track.duration_sec * 1000 }
+                let total_ms = if stream.total_ms > 0 { stream.total_ms } else { track.duration_sec * 1000 }
 
                 if speaker_opt is .Some(sp) {
-                    let dec_res = try { sound.OpusDecoder.open()? }
+                    let dec_res = try { sound.AacDecoder.open()? }
                     let dec = match move dec_res {
                         .Ok(d) => move d
                         .Err(_) => {
-                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error decodificador Opus" })
+                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error decodificador AAC" })
                             continue
                         }
                     }
@@ -154,20 +154,19 @@ fn player_worker(
                     sp.flush()
                     sp.set_volume(cur_vol)
                     sp.resume()
-                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Opus ${stream.bitrate / 1000} kbps" })
+                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "AAC 128 kbps" })
                     let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: 0, duration_ms: total_ms })
 
-                    let demux = sound.WebmDemuxer.new()
-                    let pcm: Vec<f32> = Vec.filled(5760 * 2, 0.0)
-                    let offset: u64 = 0
+                    let pcm: Vec<f32> = Vec.filled(2048 * 2, 0.0)
+                    let seg_idx: u64 = 0
+                    let skip_samples: u64 = 0
                     let base_ms: u64 = 0
                     let last_report_ms: u64 = 0
-                    let chunk_size: u64 = 262144
                     let aborted = false
                     let reached_eof = false
+                    let retried_seg = false
 
                     loop {
-                        // Respond immediately to seek/pause/skip/quit between chunk fetches
                         while cmds.try_recv() is .Ok(top_cmd) {
                             match move top_cmd {
                                 PlayerCmd.Quit => {
@@ -183,22 +182,20 @@ fn player_worker(
                                     if paused { sp.pause() } else { sp.resume() }
                                 }
                                 PlayerCmd.Seek { target_ms } => {
-                                    if stream.content_length > 0 && total_ms > 0 {
-                                        let max_seek = if total_ms > 4000 { total_ms - 4000 } else { total_ms }
+                                    if total_ms > 0 {
+                                        let max_seek = if total_ms > 1500 { total_ms - 1500 } else { total_ms }
                                         let clamped = if target_ms > max_seek { max_seek } else { target_ms }
-                                        if clamped < 1500 {
-                                            offset = 0
-                                            base_ms = 0
-                                            demux = sound.WebmDemuxer.new()
-                                        } else {
-                                            let seek_byte_ms = clamped - 1500
-                                            offset = (stream.content_length * seek_byte_ms) / total_ms
+                                        if ytmusic.lookup_hls_segment(stream.segments, clamped) is .Some((next_seg, skip_ms)) {
+                                            seg_idx = next_seg
+                                            skip_samples = (skip_ms * sound.SAMPLE_RATE) / 1000 * 2
                                             base_ms = clamped
-                                            demux = sound.WebmDemuxer.new_resync()
+                                            last_report_ms = 0
+                                            retried_seg = false
+                                            dec.flush()
+                                            sp.flush()
+                                            if !paused { sp.resume() }
+                                            let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: clamped, duration_ms: total_ms })
                                         }
-                                        last_report_ms = 0
-                                        sp.flush()
-                                        let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: base_ms, duration_ms: total_ms })
                                     }
                                 }
                                 PlayerCmd.Play { track: next_t } => {
@@ -210,36 +207,65 @@ fn player_worker(
                         }
                         if aborted { break }
 
-                        if stream.content_length > 0 && offset >= stream.content_length {
+                        if seg_idx >= stream.segments.len() {
                             reached_eof = true
                             break
                         }
-                        let end = if stream.content_length > 0 && offset + chunk_size > stream.content_length {
-                            stream.content_length - 1
-                        } else {
-                            offset + chunk_size - 1
+
+                        // Wait cleanly while paused instead of downloading ahead unnecessarily
+                        if paused {
+                            std.sys.Clock.sleep(std.time.millis(30))
+                            continue
                         }
 
-                        let chunk = ytmusic.fetch_range(stream.url, stream.user_agent, offset, end) catch {
-                            _ => break
-                        }
-                        if chunk.is_empty() {
-                            if stream.content_length > 0 && offset >= stream.content_length {
-                                reached_eof = true
+                        let seg = stream.segments[seg_idx].clone()
+                        let seg_res = try { ytmusic.fetch_url(seg.url, stream.user_agent)? }
+                        let seg_bytes = match move seg_res {
+                            .Ok(b) => {
+                                retried_seg = false
+                                move b
                             }
-                            break
+                            .Err(_) => {
+                                if !retried_seg {
+                                    retried_seg = true
+                                    let _ = events.try_send(Msg.PlayerUpdate { playing: !paused, status: "Reconectando..." })
+                                    if (try { ytmusic.resolve_hls(track.id)? }) is .Ok(new_st) {
+                                        stream = move new_st
+                                        let _ = events.try_send(Msg.PlayerUpdate { playing: !paused, status: "AAC 128 kbps" })
+                                        continue
+                                    }
+                                }
+                                let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error de red al cargar audio" })
+                                break
+                            }
                         }
-                        offset += chunk.len()
-                        demux.push(chunk)
 
+                        seg_idx += 1
+                        let byte_off: u64 = 0
                         let sought = false
-                        while demux.next_packet() is .Some(pkt) {
-                            let frames = dec.decode(pkt, mut pcm.items.slice_mut(0, pcm.len()))
+
+                        while byte_off < seg_bytes.len() {
+                            let (frames, consumed) = dec.decode_step(seg_bytes[byte_off..seg_bytes.len()], mut pcm.items.slice_mut(0, pcm.len()))
+                            if consumed == 0 {
+                                break
+                            }
+                            byte_off += consumed
                             if frames == 0 {
                                 continue
                             }
+
                             let sample_count = frames * 2
                             let sent: u64 = 0
+                            if skip_samples > 0 {
+                                if skip_samples >= sample_count {
+                                    skip_samples -= sample_count
+                                    continue
+                                } else {
+                                    sent = skip_samples
+                                    skip_samples = 0
+                                }
+                            }
+
                             while sent < sample_count {
                                 while cmds.try_recv() is .Ok(next_cmd) {
                                     match move next_cmd {
@@ -256,24 +282,22 @@ fn player_worker(
                                             if paused { sp.pause() } else { sp.resume() }
                                         }
                                         PlayerCmd.Seek { target_ms } => {
-                                            if stream.content_length > 0 && total_ms > 0 {
-                                                let max_seek = if total_ms > 4000 { total_ms - 4000 } else { total_ms }
+                                            if total_ms > 0 {
+                                                let max_seek = if total_ms > 1500 { total_ms - 1500 } else { total_ms }
                                                 let clamped = if target_ms > max_seek { max_seek } else { target_ms }
-                                                if clamped < 1500 {
-                                                    offset = 0
-                                                    base_ms = 0
-                                                    demux = sound.WebmDemuxer.new()
-                                                } else {
-                                                    let seek_byte_ms = clamped - 1500
-                                                    offset = (stream.content_length * seek_byte_ms) / total_ms
+                                                if ytmusic.lookup_hls_segment(stream.segments, clamped) is .Some((next_seg, skip_ms)) {
+                                                    seg_idx = next_seg
+                                                    skip_samples = (skip_ms * sound.SAMPLE_RATE) / 1000 * 2
                                                     base_ms = clamped
-                                                    demux = sound.WebmDemuxer.new_resync()
+                                                    last_report_ms = 0
+                                                    retried_seg = false
+                                                    dec.flush()
+                                                    sp.flush()
+                                                    if !paused { sp.resume() }
+                                                    let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: clamped, duration_ms: total_ms })
+                                                    sought = true
+                                                    break
                                                 }
-                                                last_report_ms = 0
-                                                sp.flush()
-                                                let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: base_ms, duration_ms: total_ms })
-                                                sought = true
-                                                break
                                             }
                                         }
                                         PlayerCmd.Play { track: next_t } => {

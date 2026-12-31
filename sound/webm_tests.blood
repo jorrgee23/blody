@@ -48,3 +48,41 @@ test "WebmDemuxer resync skips garbage bytes to next Cluster" {
         assert(p[2] == 0x66)
     }
 }
+
+test "WebmDemuxer parses Cues and resolves exact seek offsets" {
+    // Segment (0x18538067, size 1 byte unknown = 0xFF -> seg_data_offset = 5)
+    //   Cues (0x1C53BB6B, size 24 = 0x98):
+    //     CuePoint #1 (0xBB, size 10 = 0x8A): CueTime=0 (0xB3 0x81 0x00), CueTrackPositions (0xB7 0x85): CueClusterPosition=0x0312 (0xF1 0x82 0x03 0x12)
+    //     CuePoint #2 (0xBB, size 10 = 0x8A): CueTime=10000=0x2710 (0xB3 0x82 0x27 0x10), CueTrackPositions (0xB7 0x84): CueClusterPosition=0x1000 (0xF1 0x82 0x10 0x00)
+    // Wait: exact lengths:
+    //   CP1: B3 81 00 (3) + B7 84 F1 82 03 12 (6) = 9 bytes -> BB 89 (11 bytes)
+    //   CP2: B3 82 27 10 (4) + B7 84 F1 82 10 00 (6) = 10 bytes -> BB 8A (12 bytes)
+    //   Total Cues payload = 23 bytes = 0x97
+    let stream: Vec<u8> = [
+        0x18, 0x53, 0x80, 0x67, 0xFF,
+        0x1C, 0x53, 0xBB, 0x6B, 0x97,
+        0xBB, 0x89, 0xB3, 0x81, 0x00, 0xB7, 0x84, 0xF1, 0x82, 0x03, 0x12,
+        0xBB, 0x8A, 0xB3, 0x82, 0x27, 0x10, 0xB7, 0x84, 0xF1, 0x82, 0x10, 0x00,
+    ]
+    let d = WebmDemuxer.new()
+    d.push(stream)
+    let _ = d.next_packet()
+    assert(d.cues.len() == 2)
+    assert(d.cues[0].time_ms == 0)
+    assert(d.cues[0].byte_offset == 5 + 0x0312)
+    assert(d.cues[1].time_ms == 10000)
+    assert(d.cues[1].byte_offset == 5 + 0x1000)
+
+    let s1 = WebmDemuxer.lookup_seek(d.cues, 5000)
+    assert(s1.is_some())
+    if s1 is .Some(c) {
+        assert(c.time_ms == 0)
+        assert(c.byte_offset == 5 + 0x0312)
+    }
+    let s2 = WebmDemuxer.lookup_seek(d.cues, 15000)
+    assert(s2.is_some())
+    if s2 is .Some(c) {
+        assert(c.time_ms == 10000)
+        assert(c.byte_offset == 5 + 0x1000)
+    }
+}

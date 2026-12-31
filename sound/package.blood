@@ -2,10 +2,11 @@ Package {
     name: "sound"
     deps: []
     ffi: Ffi {
-        symbols: ["bl_sound_*", "bl_opus_*"]
+        symbols: ["bl_sound_*", "bl_opus_*", "bl_aac_*"]
         common: Link {
             c_sources: [
                 "c/blody_sound.c",
+                "c/blody_aac.c",
                 "c/opus/src/opus.c",
                 "c/opus/src/opus_decoder.c",
                 "c/opus/src/extensions.c",
