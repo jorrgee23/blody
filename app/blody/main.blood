@@ -164,9 +164,54 @@ fn player_worker(
                     let last_report_ms: u64 = 0
                     let chunk_size: u64 = 262144
                     let aborted = false
+                    let reached_eof = false
 
                     loop {
+                        // Respond immediately to seek/pause/skip/quit between chunk fetches
+                        while cmds.try_recv() is .Ok(top_cmd) {
+                            match move top_cmd {
+                                PlayerCmd.Quit => {
+                                    sp.pause()
+                                    return
+                                }
+                                PlayerCmd.SetVolume { vol } => {
+                                    cur_vol = vol
+                                    sp.set_volume(vol)
+                                }
+                                PlayerCmd.TogglePause => {
+                                    paused = !paused
+                                    if paused { sp.pause() } else { sp.resume() }
+                                }
+                                PlayerCmd.Seek { target_ms } => {
+                                    if stream.content_length > 0 && total_ms > 0 {
+                                        let max_seek = if total_ms > 4000 { total_ms - 4000 } else { total_ms }
+                                        let clamped = if target_ms > max_seek { max_seek } else { target_ms }
+                                        if clamped < 1500 {
+                                            offset = 0
+                                            base_ms = 0
+                                            demux = sound.WebmDemuxer.new()
+                                        } else {
+                                            let seek_byte_ms = clamped - 1500
+                                            offset = (stream.content_length * seek_byte_ms) / total_ms
+                                            base_ms = clamped
+                                            demux = sound.WebmDemuxer.new_resync()
+                                        }
+                                        last_report_ms = 0
+                                        sp.flush()
+                                        let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: base_ms, duration_ms: total_ms })
+                                    }
+                                }
+                                PlayerCmd.Play { track: next_t } => {
+                                    let _ = cmds.try_send(PlayerCmd.Play { track: move next_t })
+                                    aborted = true
+                                    break
+                                }
+                            }
+                        }
+                        if aborted { break }
+
                         if stream.content_length > 0 && offset >= stream.content_length {
+                            reached_eof = true
                             break
                         }
                         let end = if stream.content_length > 0 && offset + chunk_size > stream.content_length {
@@ -179,6 +224,9 @@ fn player_worker(
                             _ => break
                         }
                         if chunk.is_empty() {
+                            if stream.content_length > 0 && offset >= stream.content_length {
+                                reached_eof = true
+                            }
                             break
                         }
                         offset += chunk.len()
@@ -209,13 +257,21 @@ fn player_worker(
                                         }
                                         PlayerCmd.Seek { target_ms } => {
                                             if stream.content_length > 0 && total_ms > 0 {
-                                                let clamped = if target_ms > total_ms { total_ms } else { target_ms }
-                                                offset = (stream.content_length * clamped) / total_ms
-                                                base_ms = clamped
+                                                let max_seek = if total_ms > 4000 { total_ms - 4000 } else { total_ms }
+                                                let clamped = if target_ms > max_seek { max_seek } else { target_ms }
+                                                if clamped < 1500 {
+                                                    offset = 0
+                                                    base_ms = 0
+                                                    demux = sound.WebmDemuxer.new()
+                                                } else {
+                                                    let seek_byte_ms = clamped - 1500
+                                                    offset = (stream.content_length * seek_byte_ms) / total_ms
+                                                    base_ms = clamped
+                                                    demux = sound.WebmDemuxer.new_resync()
+                                                }
                                                 last_report_ms = 0
                                                 sp.flush()
-                                                demux = sound.WebmDemuxer.new()
-                                                let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: clamped, duration_ms: total_ms })
+                                                let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: base_ms, duration_ms: total_ms })
                                                 sought = true
                                                 break
                                             }
@@ -233,14 +289,14 @@ fn player_worker(
                                     continue
                                 }
                                 let wrote = sp.write(pcm[sent..sample_count])
+                                let heard = sp.heard_ms()
+                                if heard >= last_report_ms + 200 || (last_report_ms == 0 && heard > 0) {
+                                    last_report_ms = heard
+                                    let cur_ms = base_ms + heard
+                                    let shown = if total_ms > 0 && cur_ms > total_ms { total_ms } else { cur_ms }
+                                    let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: shown, duration_ms: total_ms })
+                                }
                                 if wrote == 0 {
-                                    let heard = sp.heard_ms()
-                                    if heard >= last_report_ms + 250 || last_report_ms == 0 {
-                                        last_report_ms = heard
-                                        let cur_ms = base_ms + heard
-                                        let shown = if total_ms > 0 && cur_ms > total_ms { total_ms } else { cur_ms }
-                                        let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: shown, duration_ms: total_ms })
-                                    }
                                     std.sys.Clock.sleep(std.time.millis(12))
                                 } else {
                                     sent += wrote * 2
@@ -250,7 +306,7 @@ fn player_worker(
                         }
                         if aborted { break }
                     }
-                    if !aborted {
+                    if !aborted && reached_eof {
                         let _ = events.try_send(Msg.TrackFinished)
                     }
                 }
@@ -391,6 +447,7 @@ pub fn main() -> u8 {
                     mut state,
                     { _s, mut sh =>
                         sh.window(ui.app.MAIN, "Blody", 1280.0, 800.0)
+                        sh.on_change { info => Msg.Resized { w: info.w, h: info.h } }
                         sh.every("pump", std.time.millis(50), Msg.Tick)
                     },
                     { _wid, s, mut v => draw(s, covers, mut v) },

@@ -1,0 +1,147 @@
+namespace blody
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x, y)
+}
+
+fn fill_rect_tri(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    c.tri_solid(pt(x0, y0), pt(x1, y0), pt(x1, y1), ink, 0u32)
+    c.tri_solid(pt(x0, y0), pt(x1, y1), pt(x0, y1), ink, 0u32)
+}
+
+/// Crisp geometric Blody emblem: sharp square with 3 equalizer bars.
+pub fn draw_blody_mark(mut v: ui.View<Msg>, key: str, size: f32, accent: ThemeColor, fg: ui.Color) {
+    let border_ink = accent.to_ui(1.0)
+    let bar_ink = fg
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        fill_rect_tri(mut c, 0.0, 0.0, size, size, border_ink)
+        let s = size
+        fill_rect_tri(mut c, s * 0.22, s * 0.42, s * 0.34, s * 0.78, bar_ink)
+        fill_rect_tri(mut c, s * 0.44, s * 0.22, s * 0.56, s * 0.78, bar_ink)
+        fill_rect_tri(mut c, s * 0.66, s * 0.36, s * 0.78, s * 0.78, bar_ink)
+    }
+}
+
+/// Mathematically centered heart icon (outlined or filled).
+pub fn icon_heart(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color, filled: bool) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let cx = s * 0.5
+        if filled {
+            // Symmetric sharp-minimalist heart built from centered triangles
+            // Left upper lobe
+            c.tri_solid(pt(cx, s * 0.32), pt(s * 0.34, s * 0.16), pt(s * 0.14, s * 0.34), color, 0u32)
+            c.tri_solid(pt(cx, s * 0.32), pt(s * 0.14, s * 0.34), pt(s * 0.16, s * 0.50), color, 0u32)
+            // Right upper lobe
+            c.tri_solid(pt(cx, s * 0.32), pt(s * 0.66, s * 0.16), pt(s * 0.86, s * 0.34), color, 0u32)
+            c.tri_solid(pt(cx, s * 0.32), pt(s * 0.86, s * 0.34), pt(s * 0.84, s * 0.50), color, 0u32)
+            // Center fill bridge + bottom point
+            c.tri_solid(pt(cx, s * 0.32), pt(s * 0.16, s * 0.50), pt(s * 0.84, s * 0.50), color, 0u32)
+            c.tri_solid(pt(s * 0.16, s * 0.50), pt(s * 0.84, s * 0.50), pt(cx, s * 0.86), color, 0u32)
+        } else {
+            let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: 0u32 }
+            // Left side
+            c.line(pt(cx, s * 0.33), pt(s * 0.35, s * 0.18), st)
+            c.line(pt(s * 0.35, s * 0.18), pt(s * 0.16, s * 0.34), st)
+            c.line(pt(s * 0.16, s * 0.34), pt(s * 0.18, s * 0.50), st)
+            c.line(pt(s * 0.18, s * 0.50), pt(cx, s * 0.84), st)
+            // Right side (exact mirror)
+            c.line(pt(cx, s * 0.33), pt(s * 0.65, s * 0.18), st)
+            c.line(pt(s * 0.65, s * 0.18), pt(s * 0.84, s * 0.34), st)
+            c.line(pt(s * 0.84, s * 0.34), pt(s * 0.82, s * 0.50), st)
+            c.line(pt(s * 0.82, s * 0.50), pt(cx, s * 0.84), st)
+        }
+    }
+}
+
+/// Crisp centered Play triangle icon.
+pub fn icon_play(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        // Optically centered right-pointing triangle
+        c.tri_solid(pt(s * 0.28, s * 0.16), pt(s * 0.82, s * 0.50), pt(s * 0.28, s * 0.84), color, 0u32)
+    }
+}
+
+/// Crisp centered Pause bars icon.
+pub fn icon_pause(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        fill_rect_tri(mut c, s * 0.22, s * 0.16, s * 0.42, s * 0.84, color)
+        fill_rect_tri(mut c, s * 0.58, s * 0.16, s * 0.78, s * 0.84, color)
+    }
+}
+
+/// Crisp centered Previous track icon (bar + left triangle).
+pub fn icon_prev(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        fill_rect_tri(mut c, s * 0.16, s * 0.20, s * 0.28, s * 0.80, color)
+        c.tri_solid(pt(s * 0.82, s * 0.20), pt(s * 0.30, s * 0.50), pt(s * 0.82, s * 0.80), color, 0u32)
+    }
+}
+
+/// Crisp centered Next track icon (right triangle + bar).
+pub fn icon_next(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        c.tri_solid(pt(s * 0.18, s * 0.20), pt(s * 0.70, s * 0.50), pt(s * 0.18, s * 0.80), color, 0u32)
+        fill_rect_tri(mut c, s * 0.72, s * 0.20, s * 0.84, s * 0.80, color)
+    }
+}
+
+/// Crisp centered Shuffle crossing-arrows icon.
+pub fn icon_shuffle(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.6, ink: color, caps: 0u32 }
+        // Diagonal 1: bottom-left -> top-right
+        c.line(pt(s * 0.12, s * 0.72), pt(s * 0.34, s * 0.72), st)
+        c.line(pt(s * 0.34, s * 0.72), pt(s * 0.64, s * 0.28), st)
+        c.line(pt(s * 0.64, s * 0.28), pt(s * 0.84, s * 0.28), st)
+        // Arrowhead top-right
+        c.tri_solid(pt(s * 0.74, s * 0.16), pt(s * 0.92, s * 0.28), pt(s * 0.74, s * 0.40), color, 0u32)
+
+        // Diagonal 2: top-left -> bottom-right
+        c.line(pt(s * 0.12, s * 0.28), pt(s * 0.34, s * 0.28), st)
+        c.line(pt(s * 0.34, s * 0.28), pt(s * 0.64, s * 0.72), st)
+        c.line(pt(s * 0.64, s * 0.72), pt(s * 0.84, s * 0.72), st)
+        // Arrowhead bottom-right
+        c.tri_solid(pt(s * 0.74, s * 0.60), pt(s * 0.92, s * 0.72), pt(s * 0.74, s * 0.84), color, 0u32)
+    }
+}
+
+/// Crisp centered Repeat loop icon (sharp rectangular geometry).
+pub fn icon_repeat(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.6, ink: color, caps: 0u32 }
+        // Top branch going right
+        c.line(pt(s * 0.16, s * 0.46), pt(s * 0.16, s * 0.26), st)
+        c.line(pt(s * 0.16, s * 0.26), pt(s * 0.76, s * 0.26), st)
+        c.tri_solid(pt(s * 0.70, s * 0.14), pt(s * 0.90, s * 0.26), pt(s * 0.70, s * 0.38), color, 0u32)
+        // Bottom branch going left
+        c.line(pt(s * 0.84, s * 0.54), pt(s * 0.84, s * 0.74), st)
+        c.line(pt(s * 0.84, s * 0.74), pt(s * 0.24, s * 0.74), st)
+        c.tri_solid(pt(s * 0.30, s * 0.62), pt(s * 0.10, s * 0.74), pt(s * 0.30, s * 0.86), color, 0u32)
+    }
+}
+
+/// Crisp centered Volume / Mute speaker icon.
+pub fn icon_volume(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color, muted: bool) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: 0u32 }
+        // Speaker body + cone
+        fill_rect_tri(mut c, s * 0.14, s * 0.36, s * 0.32, s * 0.64, color)
+        c.tri_solid(pt(s * 0.28, s * 0.36), pt(s * 0.54, s * 0.18), pt(s * 0.54, s * 0.82), color, 0u32)
+        c.tri_solid(pt(s * 0.28, s * 0.36), pt(s * 0.54, s * 0.82), pt(s * 0.28, s * 0.64), color, 0u32)
+        if muted {
+            c.line(pt(s * 0.66, s * 0.36), pt(s * 0.90, s * 0.64), st)
+            c.line(pt(s * 0.90, s * 0.36), pt(s * 0.66, s * 0.64), st)
+        } else {
+            c.line(pt(s * 0.68, s * 0.36), pt(s * 0.68, s * 0.64), st)
+            c.line(pt(s * 0.84, s * 0.24), pt(s * 0.84, s * 0.76), st)
+        }
+    }
+}

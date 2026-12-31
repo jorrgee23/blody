@@ -51,10 +51,11 @@ pub enum Msg {
     ToggleShortcuts
     CloseOverlay
     SeekRelative { delta_sec: i64 }
-    SeekPercent { pct: u64 }
+    SeekPermille { permille: u64 }
     VolumeUp
     VolumeDown
-    SetVolumePct { pct: u64 }
+    SetVolumePermille { permille: u64 }
+    Resized { w: f32, h: f32 }
     ToggleLike { track: SavedTrack }
     SetNewPlaylistName { text: str }
     CreatePlaylist
@@ -99,6 +100,7 @@ pub struct State {
     pub muted: bool = false
     pub volume: f32 = 0.85
     pub prev_volume: f32 = 0.85
+    pub win_w: f32 = 1280.0
     pub show_shortcuts: bool = false
     pub shuffle_seed: u64 = 1337
     // Outgoing commands for worker threads (drained by main loop)
@@ -308,10 +310,10 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
                 s.pending_seek_ms = .Some(clamped)
             }
         }
-        Msg.SeekPercent { pct } => {
+        Msg.SeekPermille { permille } => {
             if s.now_playing.is_some() && s.duration_ms > 0 {
-                let clamped_pct = if pct > 100 { 100u64 } else { pct }
-                let target = (s.duration_ms * clamped_pct) / 100
+                let clamped_pm = if permille > 1000 { 1000u64 } else { permille }
+                let target = (s.duration_ms * clamped_pm) / 1000
                 s.elapsed_ms = target
                 s.pending_seek_ms = .Some(target)
             }
@@ -327,11 +329,16 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.volume = if v <= 0.01 { s.muted = true; 0.0 } else { v }
             s.pending_volume = .Some(s.volume)
         }
-        Msg.SetVolumePct { pct } => {
-            let clamped = if pct > 100 { 100u64 } else { pct }
-            s.volume = clamped.to_f32() / 100.0
+        Msg.SetVolumePermille { permille } => {
+            let clamped = if permille > 1000 { 1000u64 } else { permille }
+            s.volume = clamped.to_f32() / 1000.0
             s.muted = clamped == 0
             s.pending_volume = .Some(s.volume)
+        }
+        Msg.Resized { w, h: _ } => {
+            if w > 300.0 {
+                s.win_w = w
+            }
         }
         Msg.ToggleLike { track } => {
             let _ = s.library.toggle_like(track)

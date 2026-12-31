@@ -6,10 +6,17 @@ pub struct WebmDemuxer {
     priv buf: Vec<u8> = []
     priv pos: u64 = 0
     priv skip_rem: u64 = 0
+    priv need_resync: bool = false
 }
 
 pub fn WebmDemuxer.new() -> WebmDemuxer {
     WebmDemuxer {}
+}
+
+/// Creates a demuxer positioned mid-stream (e.g. after a byte-range seek).
+/// It scans forward until the next Matroska/WebM `Cluster` magic (`1F 43 B6 75`).
+pub fn WebmDemuxer.new_resync() -> WebmDemuxer {
+    WebmDemuxer { need_resync: true }
 }
 
 pub fn WebmDemuxer.push(mut d: WebmDemuxer, chunk: [u8]) {
@@ -89,6 +96,25 @@ fn read_ebml_size(data: [u8], pos: u64) -> Option<(u64, u64, bool)> {
 /// Extracts the next raw Opus packet from the buffered WebM bytes, or `.None` if more bytes are needed.
 pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
     loop {
+        if d.need_resync {
+            if d.buf.len() < d.pos + 4 {
+                return .None
+            }
+            let found = false
+            while d.pos + 4 <= d.buf.len() {
+                if d.buf[d.pos] == 0x1F && d.buf[d.pos + 1] == 0x43 && d.buf[d.pos + 2] == 0xB6 && d.buf[d.pos + 3] == 0x75 {
+                    d.need_resync = false
+                    d.skip_rem = 0
+                    found = true
+                    break
+                }
+                d.pos += 1
+            }
+            if !found {
+                return .None
+            }
+        }
+
         if d.skip_rem > 0 {
             let avail = d.buf.len() - d.pos
             if avail == 0 {
@@ -115,9 +141,18 @@ pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
         }
 
         let .Some((id, id_len)) = read_ebml_id(d.buf, d.pos) else {
+            if avail >= 4 {
+                d.pos += 1
+                continue
+            }
             return .None
         }
         let .Some((size, size_len, unknown)) = read_ebml_size(d.buf, d.pos + id_len) else {
+            if avail >= 12 {
+                d.need_resync = true
+                d.pos += 1
+                continue
+            }
             return .None
         }
         let header_len = id_len + size_len
@@ -132,6 +167,12 @@ pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
         if id == 0xA3 || id == 0xA1 {
             if unknown || size < 4 {
                 d.pos += header_len
+                continue
+            }
+            if size > 262144 {
+                // Corrupt header after mid-stream cut: resync to next Cluster
+                d.need_resync = true
+                d.pos += 1
                 continue
             }
             if d.pos + header_len + size > d.buf.len() {
@@ -153,7 +194,12 @@ pub fn WebmDemuxer.next_packet(mut d: WebmDemuxer) -> Option<Vec<u8>> {
             return .Some(d.buf.slice(payload_start, block_end))
         }
 
-        // Any other element: skip its payload
+        // Any other element: skip its payload (or resync if implausibly large)
+        if !unknown && size > 64 * 1024 * 1024 {
+            d.need_resync = true
+            d.pos += 1
+            continue
+        }
         d.pos += header_len
         if !unknown {
             d.skip_rem = size

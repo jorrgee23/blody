@@ -27,3 +27,24 @@ test "WebmDemuxer extracts Opus packets across chunk boundaries" {
     }
     assert(d.next_packet().is_none())
 }
+
+test "WebmDemuxer resync skips garbage bytes to next Cluster" {
+    let stream: Vec<u8> = [
+        // Garbage mid-frame bytes before Cluster
+        0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33,
+        // Cluster magic 1F 43 B6 75 + unknown size + Timecode + SimpleBlock
+        0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xE7, 0x81, 0x00,
+        0xA3, 0x87, 0x81, 0x00, 0x00, 0x80, 0xFC, 0x55, 0x66,
+    ]
+    let d = WebmDemuxer.new_resync()
+    d.push(stream)
+    let pkt = d.next_packet()
+    assert(pkt.is_some())
+    if pkt is .Some(p) {
+        assert(p.len() == 3)
+        assert(p[0] == 0xFC)
+        assert(p[1] == 0x55)
+        assert(p[2] == 0x66)
+    }
+}
