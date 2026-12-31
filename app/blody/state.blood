@@ -1,0 +1,241 @@
+namespace blody
+
+@derive(Copy, Eq)
+pub enum Page {
+    Home
+    Search
+    Liked
+    Albums
+    Playlist { index: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum SearchKind {
+    Songs
+    Albums
+}
+
+pub enum Msg {
+    Tick
+    GoHome
+    GoSearch
+    GoLiked
+    GoAlbums
+    OpenPlaylist { index: u64 }
+    SetQuery { text: str }
+    SubmitSearch
+    QuickSearch { query: str }
+    SetSearchKind { kind: SearchKind }
+    PlayTrack { track: SavedTrack }
+    TogglePlay
+    NextTrack
+    PrevTrack
+    VolumeUp
+    VolumeDown
+    ToggleLike { track: SavedTrack }
+    SetNewPlaylistName { text: str }
+    CreatePlaylist
+    AddCurrentToPlaylist { index: u64 }
+    SearchSongsDone { tracks: Vec<SavedTrack> }
+    SearchAlbumsDone { albums: Vec<SavedAlbum> }
+    SearchFailed { detail: str }
+    PlayerUpdate { playing: bool, status: str }
+}
+
+pub struct SavedAlbum {
+    pub browse_id: str
+    pub title: str
+    pub artist: str
+    pub year: str
+    pub thumb_url: str
+}
+
+pub fn SavedAlbum.from_yt(a: ytmusic.Album) -> SavedAlbum {
+    SavedAlbum {
+        browse_id: a.browse_id.clone()
+        title: a.title.clone()
+        artist: a.artist.clone()
+        year: a.year.clone()
+        thumb_url: a.thumb_url.clone()
+    }
+}
+
+pub struct State {
+    pub page: Page = .Home
+    pub search_kind: SearchKind = .Songs
+    pub query: str = ""
+    pub searching: bool = false
+    pub search_error: str = ""
+    pub song_results: Vec<SavedTrack> = []
+    pub album_results: Vec<SavedAlbum> = []
+    pub library: Library = Library {}
+    pub new_playlist_name: str = ""
+    pub queue: Vec<SavedTrack> = []
+    pub queue_index: u64 = 0
+    pub now_playing: Option<SavedTrack> = .None
+    pub playing: bool = false
+    pub player_status: str = "Ready — search any song to play"
+    pub volume: f32 = 0.85
+    // Outgoing commands for worker threads (drained by main loop)
+    pub pending_search: Option<(str, SearchKind)> = .None
+    pub pending_play: Option<SavedTrack> = .None
+    pub pending_toggle_pause: bool = false
+    pub pending_volume: Option<f32> = .None
+    pub library_dirty: bool = false
+}
+
+pub fn format_duration(sec: u64) -> str {
+    if sec == 0 {
+        return "--:--"
+    }
+    let m = sec / 60
+    let s = sec % 60
+    if s < 10 {
+        "$m:0$s"
+    } else {
+        "$m:$s"
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Tick => {}
+        Msg.GoHome => s.page = .Home
+        Msg.GoSearch => s.page = .Search
+        Msg.GoLiked => s.page = .Liked
+        Msg.GoAlbums => s.page = .Albums
+        Msg.OpenPlaylist { index } => s.page = .Playlist { index }
+        Msg.SetQuery { text } => s.query = move text
+        Msg.SetSearchKind { kind } => {
+            s.search_kind = kind
+            if !s.query.trim().is_empty() {
+                s.searching = true
+                s.search_error = ""
+                s.pending_search = .Some((s.query.clone(), s.search_kind))
+            }
+        }
+        Msg.SubmitSearch => {
+            let q = s.query.trim()
+            if !q.is_empty() {
+                s.page = .Search
+                s.searching = true
+                s.search_error = ""
+                s.pending_search = .Some((q, s.search_kind))
+            }
+        }
+        Msg.QuickSearch { query } => {
+            s.query = query.clone()
+            s.page = .Search
+            s.search_kind = .Songs
+            s.searching = true
+            s.search_error = ""
+            s.pending_search = .Some((move query, .Songs))
+        }
+        Msg.PlayTrack { track } => {
+            // Update queue from current view if needed
+            if s.page is .Liked {
+                s.queue = s.library.liked.clone()
+            } else if s.page is .Search {
+                s.queue = s.song_results.clone()
+            } else if s.page is .Playlist { index } {
+                if index < s.library.playlists.len() {
+                    s.queue = s.library.playlists[index].tracks.clone()
+                }
+            } else {
+                s.queue = s.library.recent.clone()
+            }
+            for i in 0..s.queue.len() {
+                if s.queue[i].id == track.id {
+                    s.queue_index = i
+                    break
+                }
+            }
+            s.library.record_recent(track)
+            s.library_dirty = true
+            s.now_playing = .Some(track.clone())
+            s.playing = true
+            s.player_status = "Buffering ${track.title}..."
+            s.pending_play = .Some(move track)
+        }
+        Msg.TogglePlay => {
+            if s.now_playing.is_some() {
+                s.playing = !s.playing
+                s.player_status = if s.playing { "Playing" } else { "Paused" }
+                s.pending_toggle_pause = true
+            }
+        }
+        Msg.NextTrack => {
+            if s.queue.len() > 0 {
+                let next_i = (s.queue_index + 1) % s.queue.len()
+                s.queue_index = next_i
+                let track = s.queue[next_i].clone()
+                s.library.record_recent(track)
+                s.library_dirty = true
+                s.now_playing = .Some(track.clone())
+                s.playing = true
+                s.player_status = "Buffering ${track.title}..."
+                s.pending_play = .Some(move track)
+            }
+        }
+        Msg.PrevTrack => {
+            if s.queue.len() > 0 {
+                let prev_i = if s.queue_index == 0 { s.queue.len() - 1 } else { s.queue_index - 1 }
+                s.queue_index = prev_i
+                let track = s.queue[prev_i].clone()
+                s.library.record_recent(track)
+                s.library_dirty = true
+                s.now_playing = .Some(track.clone())
+                s.playing = true
+                s.player_status = "Buffering ${track.title}..."
+                s.pending_play = .Some(move track)
+            }
+        }
+        Msg.VolumeUp => {
+            let v = s.volume + 0.1
+            s.volume = if v > 1.0 { 1.0 } else { v }
+            s.pending_volume = .Some(s.volume)
+        }
+        Msg.VolumeDown => {
+            let v = s.volume - 0.1
+            s.volume = if v < 0.0 { 0.0 } else { v }
+            s.pending_volume = .Some(s.volume)
+        }
+        Msg.ToggleLike { track } => {
+            let _ = s.library.toggle_like(track)
+            s.library_dirty = true
+        }
+        Msg.SetNewPlaylistName { text } => {
+            s.new_playlist_name = move text
+        }
+        Msg.CreatePlaylist => {
+            let idx = s.library.create_playlist(s.new_playlist_name)
+            s.new_playlist_name = ""
+            s.library_dirty = true
+            s.page = .Playlist { index: idx }
+        }
+        Msg.AddCurrentToPlaylist { index } => {
+            if s.now_playing is .Some(t) {
+                let _ = s.library.add_to_playlist(index, t)
+                s.library_dirty = true
+            }
+        }
+        Msg.SearchSongsDone { tracks } => {
+            s.searching = false
+            s.search_error = ""
+            s.song_results = move tracks
+        }
+        Msg.SearchAlbumsDone { albums } => {
+            s.searching = false
+            s.search_error = ""
+            s.album_results = move albums
+        }
+        Msg.SearchFailed { detail } => {
+            s.searching = false
+            s.search_error = move detail
+        }
+        Msg.PlayerUpdate { playing, status } => {
+            s.playing = playing
+            s.player_status = move status
+        }
+    }
+}

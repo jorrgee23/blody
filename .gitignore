@@ -1,0 +1,10 @@
+/out/
+/target/
+/.blood/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.pdb
+.DS_Store

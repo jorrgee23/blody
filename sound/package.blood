@@ -1,0 +1,19 @@
+Package {
+    name: "sound"
+    deps: []
+    ffi: Ffi {
+        symbols: ["bl_sound_*"]
+        common: Link {
+            c_sources: ["c/blody_sound.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c17", "-O2"]
+        }
+        linux: Link {
+            libs: ["dl", "m"]
+            ld_flags: ["-pthread"]
+        }
+        windows: Link {
+            libs: ["ole32"]
+        }
+    }
+}

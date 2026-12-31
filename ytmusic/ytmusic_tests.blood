@@ -1,0 +1,34 @@
+namespace ytmusic
+
+test "parse_duration_sec parses mm:ss and hh:mm:ss" {
+    assert(parse_duration_sec("3:45") == 225)
+    assert(parse_duration_sec("0:09") == 9)
+    assert(parse_duration_sec("1:02:03") == 3723)
+    assert(parse_duration_sec("") == 0)
+    assert(parse_duration_sec("bad") == 0)
+}
+
+test "parse_search_songs extracts track metadata" {
+    let sample = """
+        {"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abc123XYZ"},"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/small"},{"url":"https://lh3.googleusercontent.com/large"}]}}},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Instant Crush"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"Random Access Memories"},{"text":" • "},{"text":"5:37"}]}}}]}}]}}]}}}}]}}}
+        """
+    let tracks = parse_search_songs(std.bytes.of_str(sample))?
+    assert(tracks.len() == 1)
+    assert(tracks[0].id == "abc123XYZ")
+    assert(tracks[0].title == "Instant Crush")
+    assert(tracks[0].artist == "Daft Punk")
+    assert(tracks[0].album == "Random Access Memories")
+    assert(tracks[0].duration_sec == 337)
+    assert(tracks[0].thumb_url == "https://lh3.googleusercontent.com/large")
+}
+
+test "parse_player_stream selects highest quality audio format" {
+    let sample = """
+        {"playabilityStatus":{"status":"OK"},"videoDetails":{"lengthSeconds":"240"},"streamingData":{"adaptiveFormats":[{"itag":137,"mimeType":"video/mp4; codecs=avc1","bitrate":2000000,"url":"https://example.com/v.mp4"},{"itag":140,"mimeType":"audio/mp4; codecs=mp4a.40.2","bitrate":129000,"url":"https://example.com/a.m4a"},{"itag":251,"mimeType":"audio/webm; codecs=opus","bitrate":145000,"url":"https://example.com/a.webm"}]}}
+        """
+    let s = parse_player_stream(std.bytes.of_str(sample), "test-ua", "ANDROID_VR")?
+    assert(s.itag == 251)
+    assert(s.url == "https://example.com/a.webm")
+    assert(s.duration_sec == 240)
+    assert(s.bitrate == 145000)
+}

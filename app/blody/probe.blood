@@ -1,0 +1,38 @@
+namespace blody.probe
+
+pub fn main() -> u8 {
+    provide {
+        tls.awslc.Sys
+        tls.awslc.Live
+        http.Client.Host
+    } {
+        let args = std.os.args()
+        let query = if args.len() > 0 { args[0].clone() } else { "Daft Punk Instant Crush" }
+        let _ = std.sys.Stdio.write_out("Searching YouTube Music for: $query\n") catch { _ => () }
+        let tracks = ytmusic.search_songs(query) catch {
+            e => {
+                let _ = std.sys.Stdio.write_out("Search failed: ${e.describe()}\n") catch { _ => () }
+                return 1
+            }
+        }
+        let _ = std.sys.Stdio.write_out("Found ${tracks.len()} tracks:\n") catch { _ => () }
+        let limit = if tracks.len() < 5 { tracks.len() } else { 5 }
+        for i in 0..limit {
+            let t = tracks[i]
+            let _ = std.sys.Stdio.write_out("  [${t.id}] ${t.title} — ${t.artist} (${t.album}, ${t.duration_sec}s)\n") catch { _ => () }
+        }
+        if tracks.len() > 0 {
+            let first = tracks[0]
+            let _ = std.sys.Stdio.write_out("\nResolving audio stream for ${first.id}...\n") catch { _ => () }
+            let stream = ytmusic.resolve_stream(first.id) catch {
+                e => {
+                    let _ = std.sys.Stdio.write_out("Stream resolve failed: ${e.describe()}\n") catch { _ => () }
+                    return 2
+                }
+            }
+            let url_preview = if stream.url.len() > 80 { stream.url[0..80].clone() } else { stream.url.clone() }
+            let _ = std.sys.Stdio.write_out("OK! client=${stream.client_name} itag=${stream.itag} bitrate=${stream.bitrate} mime=${stream.mime_type}\nurl=${url_preview}...\n") catch { _ => () }
+        }
+    }
+    0
+}

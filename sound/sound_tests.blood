@@ -1,0 +1,12 @@
+namespace sound
+
+test "decode_f32le_bytes decodes IEEE-754 little-endian floats" {
+    // 1.0f32 = 0x3F800000 -> [0x00, 0x00, 0x80, 0x3F]
+    // -0.5f32 = 0xBF000000 -> [0x00, 0x00, 0x00, 0xBF]
+    let raw: Vec<u8> = [0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0xBF]
+    let out: Vec<f32> = []
+    let n = decode_f32le_bytes(raw, mut out)
+    assert(n == 2)
+    assert(out[0] == 1.0)
+    assert(out[1] == -0.5)
+}

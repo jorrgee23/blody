@@ -1,0 +1,42 @@
+namespace blody
+
+test "library toggle_like adds and removes tracks" {
+    let lib = Library {}
+    let t = SavedTrack {
+        id: "vid1"
+        title: "Instant Crush"
+        artist: "Daft Punk"
+        album: "RAM"
+        duration_sec: 338
+        thumb_url: ""
+    }
+    assert(!lib.is_liked("vid1"))
+    assert(lib.toggle_like(t))
+    assert(lib.is_liked("vid1"))
+    assert(lib.liked.len() == 1)
+    assert(!lib.toggle_like(t))
+    assert(!lib.is_liked("vid1"))
+    assert(lib.liked.len() == 0)
+}
+
+test "library json roundtrip preserves playlists and likes" {
+    let lib = Library {}
+    let t = SavedTrack {
+        id: "vid2"
+        title: "Veridis Quo"
+        artist: "Daft Punk"
+        album: "Discovery"
+        duration_sec: 345
+        thumb_url: ""
+    }
+    let _ = lib.toggle_like(t)
+    let idx = lib.create_playlist("Focus")
+    assert(lib.add_to_playlist(idx, t))
+    let raw = std.json.encode(lib)
+    let decoded = std.json.decode<Library>(raw)?
+    assert(decoded.liked.len() == 1)
+    assert(decoded.liked[0].title == "Veridis Quo")
+    assert(decoded.playlists.len() == 1)
+    assert(decoded.playlists[0].name == "Focus")
+    assert(decoded.playlists[0].tracks.len() == 1)
+}

@@ -1,0 +1,360 @@
+namespace blody
+
+fn c_bg() -> ui.Color { ui.Color.from_rgb(0x121214, 1.0) }
+fn c_sidebar() -> ui.Color { ui.Color.from_rgb(0x0A0A0C, 1.0) }
+fn c_bar() -> ui.Color { ui.Color.from_rgb(0x18181B, 1.0) }
+fn c_card() -> ui.Color { ui.Color.from_rgb(0x1D1D22, 1.0) }
+fn c_card_hover() -> ui.Color { ui.Color.from_rgb(0x27272E, 1.0) }
+fn c_accent() -> ui.Color { ui.Color.from_rgb(0xE53935, 1.0) }
+fn c_accent_hover() -> ui.Color { ui.Color.from_rgb(0xF44336, 1.0) }
+fn c_border() -> ui.Color { ui.Color.from_rgb(0x2A2A32, 1.0) }
+fn c_fg() -> ui.Color { ui.Color.from_rgb(0xF4F4F5, 1.0) }
+fn c_muted() -> ui.Color { ui.Color.from_rgb(0xA1A1AA, 1.0) }
+
+fn nav_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if active { c_card_hover() } else { ui.Color.clear() })
+        hover_bg: .Some(c_card())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        color: .Some(if active { c_fg() } else { c_muted() })
+    })
+}
+
+fn chip_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if active { c_accent() } else { c_card() })
+        hover_bg: .Some(if active { c_accent_hover() } else { c_card_hover() })
+        radius: 16.0
+        pad: ui.Insets.xy(14.0, 6.0)
+        color: .Some(c_fg())
+    })
+}
+
+fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
+    let st_side = v.style(ui.Style {
+        bg: .Some(c_sidebar())
+        border_w: 1.0
+        border: .Some(c_border())
+        pad: ui.Insets.all(16.0)
+    })
+    let st_brand = v.style(ui.Style {
+        color: .Some(c_accent())
+    })
+    let st_sec = v.style(ui.Style {
+        color: .Some(c_muted())
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let st_btn_add = v.style(ui.Style {
+        bg: .Some(c_card())
+        hover_bg: .Some(c_card_hover())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(c_fg())
+    })
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, gap: 6.0, style: st_side }) { mut v =>
+        v.text("brand", "BLODY  //  YT Music", st_brand)
+        v.text("brand_sub", "Native Blood Player", st_sec)
+
+        v.button_box("nav_home", "Home", .Fill, .Hug, nav_style(mut v, s.page == .Home), Msg.GoHome)
+        v.button_box("nav_search", "Search", .Fill, .Hug, nav_style(mut v, s.page == .Search), Msg.GoSearch)
+        v.button_box(
+            "nav_liked",
+            "Liked Songs (${s.library.liked.len()})",
+            .Fill,
+            .Hug,
+            nav_style(mut v, s.page == .Liked),
+            Msg.GoLiked,
+        )
+        v.button_box("nav_albums", "Albums", .Fill, .Hug, nav_style(mut v, s.page == .Albums), Msg.GoAlbums)
+
+        v.text("pl_hdr", "PLAYLISTS", st_sec)
+
+        v.row("new_pl_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.field(
+                "new_pl_input",
+                "New playlist...",
+                s.new_playlist_name,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 } },
+            ) { move text => Msg.SetNewPlaylistName { text: move text } }
+            v.button_box("new_pl_btn", "+", .Fixed { pt: 32.0 }, .Fixed { pt: 30.0 }, st_btn_add, Msg.CreatePlaylist)
+        }
+
+        v.scroll("pl_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..s.library.playlists.len() {
+                let pl = s.library.playlists[i]
+                let is_cur = if s.page is .Playlist { index } { index == i } else { false }
+                v.button_box(
+                    "pl_$i",
+                    "${pl.name} (${pl.tracks.len()})",
+                    .Fill,
+                    .Hug,
+                    nav_style(mut v, is_cur),
+                    Msg.OpenPlaylist { index: i },
+                )
+            }
+        }
+    }
+}
+
+fn draw_track_list(s: State, mut v: ui.View<Msg>, prefix: str, tracks: [SavedTrack]) {
+    let st_row = v.style(ui.Style {
+        bg: .Some(c_card())
+        hover_bg: .Some(c_card_hover())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let st_row_active = v.style(ui.Style {
+        bg: .Some(c_card_hover())
+        border_w: 1.0
+        border: .Some(c_accent())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let st_title = v.style(ui.Style { color: .Some(c_fg()) })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted()) })
+    let st_play = v.style(ui.Style {
+        bg: .Some(c_accent())
+        hover_bg: .Some(c_accent_hover())
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(c_fg())
+    })
+    let st_like_on = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_card_hover())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        color: .Some(c_accent())
+    })
+    let st_like_off = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_card_hover())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        color: .Some(c_muted())
+    })
+
+    v.scroll("${prefix}_scroll", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+        for i in 0..tracks.len() {
+            let t = tracks[i]
+            let is_cur = if s.now_playing is .Some(np) { np.id == t.id } else { false }
+            let liked = s.library.is_liked(t.id)
+            let row_st = if is_cur { st_row_active } else { st_row }
+
+            v.row("${prefix}_row_$i", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                v.button_box(
+                    "${prefix}_play_$i",
+                    if is_cur && s.playing { "Playing" } else { "Play" },
+                    .Fixed { pt: 68.0 },
+                    .Hug,
+                    st_play,
+                    Msg.PlayTrack { track: t.clone() },
+                )
+                v.col("${prefix}_meta_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("${prefix}_t_$i", t.title, st_title)
+                    let sub = if t.album.is_empty() { t.artist.clone() } else { "${t.artist}  •  ${t.album}" }
+                    v.text("${prefix}_a_$i", sub, st_muted)
+                }
+                v.text("${prefix}_d_$i", format_duration(t.duration_sec), st_muted)
+                v.button_box(
+                    "${prefix}_like_$i",
+                    if liked { "♥" } else { "♡" },
+                    .Fixed { pt: 36.0 },
+                    .Hug,
+                    if liked { st_like_on } else { st_like_off },
+                    Msg.ToggleLike { track: t.clone() },
+                )
+            }
+        }
+    }
+}
+
+fn draw_main(s: State, mut v: ui.View<Msg>) {
+    let st_main = v.style(ui.Style {
+        bg: .Some(c_bg())
+        pad: ui.Insets.all(24.0)
+    })
+    let st_h1 = v.style(ui.Style { color: .Some(c_fg()) })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted()) })
+    let st_err = v.style(ui.Style { color: .Some(c_accent()) })
+    let st_card = v.style(ui.Style {
+        bg: .Some(c_card())
+        radius: 8.0
+        pad: ui.Insets.all(12.0)
+    })
+
+    v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: st_main }) { mut v =>
+        match s.page {
+            Page.Home => {
+                v.text("home_h1", "Welcome to Blody", st_h1)
+                v.text("home_sub", "Ultra-lightweight native YouTube Music player in Blood — no subscription required.", st_muted)
+
+                v.row("quick_chips", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.button_box("q1", "Daft Punk", .Hug, .Hug, chip_style(mut v, false), Msg.QuickSearch { query: "Daft Punk" })
+                    v.button_box("q2", "Lo-fi Beats", .Hug, .Hug, chip_style(mut v, false), Msg.QuickSearch { query: "lofi hip hop beats" })
+                    v.button_box("q3", "Synthwave", .Hug, .Hug, chip_style(mut v, false), Msg.QuickSearch { query: "synthwave night drive" })
+                    v.button_box("q4", "Rock Classics", .Hug, .Hug, chip_style(mut v, false), Msg.QuickSearch { query: "classic rock hits" })
+                }
+
+                v.text("recent_h", "Recently Played (${s.library.recent.len()})", st_h1)
+                if s.library.recent.is_empty() {
+                    v.text("recent_empty", "Nothing played yet. Click a quick search above or open Search!", st_muted)
+                } else {
+                    draw_track_list(s, mut v, "recent", s.library.recent)
+                }
+            }
+            Page.Search => {
+                v.text("search_h1", "Search YouTube Music", st_h1)
+                v.row("search_bar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.field(
+                        "search_input",
+                        "Search songs, artists, albums...",
+                        s.query,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 } },
+                    ) { move text => Msg.SetQuery { text: move text } }
+                    v.button_box("search_go", "Search", .Fixed { pt: 90.0 }, .Fixed { pt: 36.0 }, chip_style(mut v, true), Msg.SubmitSearch)
+                }
+                v.row("search_filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.button_box("f_songs", "Songs", .Hug, .Hug, chip_style(mut v, s.search_kind == .Songs), Msg.SetSearchKind { kind: .Songs })
+                    v.button_box("f_albums", "Albums", .Hug, .Hug, chip_style(mut v, s.search_kind == .Albums), Msg.SetSearchKind { kind: .Albums })
+                }
+                if s.searching {
+                    v.text("searching", "Searching YouTube Music...", st_muted)
+                } else if !s.search_error.is_empty() {
+                    v.text("search_err", "Error: ${s.search_error}", st_err)
+                } else if s.search_kind == .Songs {
+                    if s.song_results.is_empty() {
+                        v.text("no_songs", "Type a song or artist and press Search.", st_muted)
+                    } else {
+                        draw_track_list(s, mut v, "sr", s.song_results)
+                    }
+                } else {
+                    if s.album_results.is_empty() {
+                        v.text("no_albums", "No albums yet. Enter a query and press Search.", st_muted)
+                    } else {
+                        v.scroll("alb_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                            for i in 0..s.album_results.len() {
+                                let a = s.album_results[i]
+                                v.row("alb_$i", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st_card }) { mut v =>
+                                    v.col("alb_m_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                        v.text("alb_t_$i", a.title, st_h1)
+                                        v.text("alb_s_$i", "${a.artist}  •  ${a.year}", st_muted)
+                                    }
+                                    v.button_box("alb_find_$i", "Find Songs", .Hug, .Hug, chip_style(mut v, false), Msg.QuickSearch { query: "${a.title} ${a.artist}" })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Page.Liked => {
+                v.text("liked_h1", "Liked Songs (${s.library.liked.len()})", st_h1)
+                if s.library.liked.is_empty() {
+                    v.text("liked_empty", "Click ♡ on any song to save it to your local library.", st_muted)
+                } else {
+                    draw_track_list(s, mut v, "liked", s.library.liked)
+                }
+            }
+            Page.Albums => {
+                v.text("albums_h1", "Albums", st_h1)
+                if s.album_results.is_empty() {
+                    v.text("albums_empty", "Switch to Search -> Albums to discover albums from YouTube Music.", st_muted)
+                    v.button_box("go_search_alb", "Search Albums", .Hug, .Hug, chip_style(mut v, true), Msg.GoSearch)
+                } else {
+                    v.scroll("alb2_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                        for i in 0..s.album_results.len() {
+                            let a = s.album_results[i]
+                            v.row("alb2_$i", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st_card }) { mut v =>
+                                v.col("alb2_m_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                    v.text("alb2_t_$i", a.title, st_h1)
+                                    v.text("alb2_s_$i", "${a.artist}  •  ${a.year}", st_muted)
+                                }
+                                v.button_box("alb2_find_$i", "Find Songs", .Hug, .Hug, chip_style(mut v, false), Msg.QuickSearch { query: "${a.title} ${a.artist}" })
+                            }
+                        }
+                    }
+                }
+            }
+            Page.Playlist { index } => {
+                if index < s.library.playlists.len() {
+                    let pl = s.library.playlists[index]
+                    v.row("pl_top", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                        v.text("pl_title", "${pl.name} (${pl.tracks.len()} songs)", st_h1)
+                        if s.now_playing.is_some() {
+                            v.button_box("pl_add_cur", "+ Add Now Playing", .Hug, .Hug, chip_style(mut v, false), Msg.AddCurrentToPlaylist { index })
+                        }
+                    }
+                    if pl.tracks.is_empty() {
+                        v.text("pl_empty", "Playlist is empty. Play a song and click '+ Add Now Playing'.", st_muted)
+                    } else {
+                        draw_track_list(s, mut v, "pl_$index", pl.tracks)
+                    }
+                } else {
+                    v.text("pl_missing", "Playlist not found.", st_muted)
+                }
+            }
+        }
+    }
+}
+
+fn draw_player_bar(s: State, mut v: ui.View<Msg>) {
+    let st_bar = v.style(ui.Style {
+        bg: .Some(c_bar())
+        border_w: 1.0
+        border: .Some(c_border())
+        pad: ui.Insets.xy(20.0, 12.0)
+    })
+    let st_fg = v.style(ui.Style { color: .Some(c_fg()) })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted()) })
+    let st_ctrl = v.style(ui.Style {
+        bg: .Some(c_card())
+        hover_bg: .Some(c_card_hover())
+        radius: 6.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        color: .Some(c_fg())
+    })
+    let st_play = v.style(ui.Style {
+        bg: .Some(c_accent())
+        hover_bg: .Some(c_accent_hover())
+        radius: 18.0
+        pad: ui.Insets.xy(18.0, 8.0)
+        color: .Some(c_fg())
+    })
+
+    v.row("player_bar", ui.Box { w: .Fill, h: .Fixed { pt: 82.0 }, gap: 16.0, align: .Center, style: st_bar }) { mut v =>
+        v.col("now_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            if s.now_playing is .Some(t) {
+                v.text("np_title", t.title, st_fg)
+                v.text("np_sub", "${t.artist}  —  ${s.player_status}", st_muted)
+            } else {
+                v.text("np_idle", "No track playing", st_fg)
+                v.text("np_status", s.player_status, st_muted)
+            }
+        }
+
+        v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.button_box("btn_prev", "Prev", .Hug, .Hug, st_ctrl, Msg.PrevTrack)
+            v.button_box("btn_play", if s.playing { "Pause" } else { "Play" }, .Hug, .Hug, st_play, Msg.TogglePlay)
+            v.button_box("btn_next", "Next", .Hug, .Hug, st_ctrl, Msg.NextTrack)
+        }
+
+        let vol_pct = (s.volume * 100.0).to_u64()
+        v.row("vol_row", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.button_box("vol_dn", "-", .Fixed { pt: 32.0 }, .Hug, st_ctrl, Msg.VolumeDown)
+            v.text("vol_txt", "Vol $vol_pct%", st_muted)
+            v.button_box("vol_up", "+", .Fixed { pt: 32.0 }, .Hug, st_ctrl, Msg.VolumeUp)
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_sidebar(s, mut v)
+            draw_main(s, mut v)
+        }
+        draw_player_bar(s, mut v)
+    }
+}

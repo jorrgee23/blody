@@ -1,0 +1,131 @@
+namespace blody
+
+@derive(std.Json, Eq)
+pub struct SavedTrack {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub duration_sec: u64
+    pub thumb_url: str
+}
+
+@derive(std.Json)
+pub struct Playlist {
+    pub name: str
+    pub tracks: Vec<SavedTrack>
+}
+
+@derive(std.Json)
+pub struct Library {
+    pub liked: Vec<SavedTrack> = []
+    pub recent: Vec<SavedTrack> = []
+    pub playlists: Vec<Playlist> = []
+}
+
+pub fn SavedTrack.from_yt(t: ytmusic.Track) -> SavedTrack {
+    SavedTrack {
+        id: t.id.clone()
+        title: t.title.clone()
+        artist: t.artist.clone()
+        album: t.album.clone()
+        duration_sec: t.duration_sec
+        thumb_url: t.thumb_url.clone()
+    }
+}
+
+pub fn Library.is_liked(lib: Library, id: str) -> bool {
+    for i in 0..lib.liked.len() {
+        if lib.liked[i].id == id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Library.toggle_like(mut lib: Library, track: SavedTrack) -> bool {
+    let next: Vec<SavedTrack> = []
+    let removed = false
+    for i in 0..lib.liked.len() {
+        if lib.liked[i].id == track.id {
+            removed = true
+        } else {
+            next.push(lib.liked[i].clone())
+        }
+    }
+    if !removed {
+        // Put newly liked track at the top
+        let prepended: Vec<SavedTrack> = [track.clone()]
+        for i in 0..next.len() {
+            prepended.push(next[i].clone())
+        }
+        lib.liked = move prepended
+        return true
+    }
+    lib.liked = move next
+    false
+}
+
+pub fn Library.record_recent(mut lib: Library, track: SavedTrack) {
+    let next: Vec<SavedTrack> = [track.clone()]
+    for i in 0..lib.recent.len() {
+        if lib.recent[i].id != track.id && next.len() < 30 {
+            next.push(lib.recent[i].clone())
+        }
+    }
+    lib.recent = move next
+}
+
+pub fn Library.create_playlist(mut lib: Library, name: str) -> u64 {
+    let clean = name.trim()
+    let title = if clean.is_empty() { "Playlist #${lib.playlists.len() + 1}" } else { clean }
+    lib.playlists.push(Playlist { name: title, tracks: [] })
+    lib.playlists.len() - 1
+}
+
+pub fn Library.add_to_playlist(mut lib: Library, pl_index: u64, track: SavedTrack) -> bool {
+    if pl_index >= lib.playlists.len() {
+        return false
+    }
+    let pl = lib.playlists[pl_index].clone()
+    for i in 0..pl.tracks.len() {
+        if pl.tracks[i].id == track.id {
+            return false
+        }
+    }
+    pl.tracks.push(track.clone())
+    lib.playlists[pl_index] = move pl
+    true
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return "$xdg/blody"
+        }
+    }
+    if std.sys.Env.var("APPDATA") is .Some(appdata) {
+        if !appdata.is_empty() {
+            return "$appdata/blody"
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.local/share/blody"
+}
+
+pub fn library_path() -> str needs { std.sys.Env } {
+    "${data_dir()}/library.json"
+}
+
+pub fn load_library() -> Library needs { std.sys.Env, std.sys.Fs } {
+    let path = library_path()
+    let text = std.sys.Fs.read_text(path) catch { _ => return Library {} }
+    std.json.decode<Library>(text) catch { _ => Library {} }
+}
+
+pub fn save_library(lib: Library) needs { std.sys.Env, std.sys.Fs } {
+    let dir = data_dir()
+    let _ = std.sys.Fs.make_dir_all(dir) catch { _ => () }
+    let encoded = std.json.encode(lib)
+    let _ = std.sys.write_text(library_path(), encoded) catch { _ => () }
+}

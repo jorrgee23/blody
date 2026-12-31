@@ -1,0 +1,9 @@
+Workspace {
+    members: ["ytmusic", "sound", "app/blody"]
+    toolchain: "0.0.28"
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["tls.awslc", "crypto.awslc"], source: .Blood, allow_ffi: true }
+    ]
+}

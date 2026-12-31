@@ -1,0 +1,83 @@
+namespace sound
+
+pub const SAMPLE_RATE: u64 = 48000
+pub const DEFAULT_BUFFER_FRAMES: u32 = 32768
+
+pub enum Error {
+    DeviceOpenFailed
+}
+
+pub shareable extern service AudioSys {
+    fn open(buffer_frames: u32) -> u64 = "bl_sound_open"
+    fn write(handle: u64, samples: [f32]) -> u64 = "bl_sound_write"
+    fn pause(handle: u64) = "bl_sound_pause"
+    fn resume(handle: u64) = "bl_sound_resume"
+    fn set_volume(handle: u64, volume: f32) = "bl_sound_set_volume"
+    fn flush(handle: u64) = "bl_sound_flush"
+    fn heard_frames(handle: u64) -> u64 = "bl_sound_heard_frames"
+    fn close(handle: u64) = "bl_sound_close"
+}
+
+pub linear struct Speaker {
+    priv handle: u64
+}
+
+pub fn Speaker.open(buffer_frames: u32 = DEFAULT_BUFFER_FRAMES) -> Speaker needs { AudioSys } fails { Error } {
+    let h = AudioSys.open(buffer_frames)
+    if h == 0 {
+        fail Error.DeviceOpenFailed
+    }
+    Speaker { handle: h }
+}
+
+pub fn Speaker.write(s: Speaker, samples: [f32]) -> u64 needs { AudioSys } {
+    AudioSys.write(s.handle, samples)
+}
+
+pub fn Speaker.pause(s: Speaker) needs { AudioSys } {
+    AudioSys.pause(s.handle)
+}
+
+pub fn Speaker.resume(s: Speaker) needs { AudioSys } {
+    AudioSys.resume(s.handle)
+}
+
+pub fn Speaker.set_volume(s: Speaker, volume: f32) needs { AudioSys } {
+    AudioSys.set_volume(s.handle, volume)
+}
+
+pub fn Speaker.flush(s: Speaker) needs { AudioSys } {
+    AudioSys.flush(s.handle)
+}
+
+pub fn Speaker.heard_ms(s: Speaker) -> u64 needs { AudioSys } {
+    let frames = AudioSys.heard_frames(s.handle)
+    (frames * 1000) / SAMPLE_RATE
+}
+
+pub fn Speaker.close(move s: Speaker) needs { AudioSys } {
+    let Speaker { handle } = move s
+    AudioSys.close(handle)
+}
+
+/// Convert raw little-endian IEEE-754 f32 bytes (e.g. from a PCM stream) into f32 samples.
+pub fn decode_f32le_bytes(raw: [u8], mut out: Vec<f32>) -> u64 {
+    let count = raw.len() / 4
+    out.clear()
+    for i in 0..count {
+        let b0 = raw[i * 4 + 0].to_u32()
+        let b1 = raw[i * 4 + 1].to_u32()
+        let b2 = raw[i * 4 + 2].to_u32()
+        let b3 = raw[i * 4 + 3].to_u32()
+        let bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        out.push(std.f32.from_bits(bits))
+    }
+    count
+}
+
+pub struct Status {
+    pub playing: bool = false
+    pub position_ms: u64 = 0
+    pub duration_ms: u64 = 0
+    pub volume: f32 = 0.85
+}

@@ -1,0 +1,255 @@
+namespace blody
+
+enum SearchJob {
+    Songs { query: str }
+    Albums { query: str }
+    Quit
+}
+
+enum PlayerCmd {
+    Play { track: SavedTrack }
+    TogglePause
+    SetVolume { vol: f32 }
+    Quit
+}
+
+fn search_worker(
+    jobs: std.sync.Channel<SearchJob>,
+    events: std.sync.Channel<Msg>,
+) needs { http.Client } {
+    loop {
+        let job = jobs.recv() catch { _ => break }
+        match move job {
+            SearchJob.Quit => break
+            SearchJob.Songs { query } => {
+                let res = try { ytmusic.search_songs(query)? }
+                match move res {
+                    .Ok(raw_tracks) => {
+                        let out: Vec<SavedTrack> = []
+                        for i in 0..raw_tracks.len() {
+                            out.push(SavedTrack.from_yt(raw_tracks[i]))
+                        }
+                        let _ = events.try_send(Msg.SearchSongsDone { tracks: move out })
+                    }
+                    .Err(e) => {
+                        let _ = events.try_send(Msg.SearchFailed { detail: e.describe() })
+                    }
+                }
+            }
+            SearchJob.Albums { query } => {
+                let res = try { ytmusic.search_albums(query)? }
+                match move res {
+                    .Ok(raw_albums) => {
+                        let out: Vec<SavedAlbum> = []
+                        for i in 0..raw_albums.len() {
+                            out.push(SavedAlbum.from_yt(raw_albums[i]))
+                        }
+                        let _ = events.try_send(Msg.SearchAlbumsDone { albums: move out })
+                    }
+                    .Err(e) => {
+                        let _ = events.try_send(Msg.SearchFailed { detail: e.describe() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn player_worker(
+    cmds: std.sync.Channel<PlayerCmd>,
+    events: std.sync.Channel<Msg>,
+) needs { http.Client, sound.AudioSys, std.sys.Process, std.sys.Clock } {
+    let speaker_opt: Option<sound.Speaker> = match (try { sound.Speaker.open()? }) {
+        .Ok(sp) => .Some(move sp)
+        .Err(_) => {
+            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Audio device unavailable" })
+            .None
+        }
+    }
+    defer {
+        if move speaker_opt is .Some(sp) {
+            sp.close()
+        }
+    }
+
+    let paused = false
+    let cur_vol: f32 = 0.85
+
+    loop {
+        let cmd = cmds.recv() catch { _ => break }
+        match move cmd {
+            PlayerCmd.Quit => break
+            PlayerCmd.SetVolume { vol } => {
+                cur_vol = vol
+                if speaker_opt is .Some(sp) {
+                    sp.set_volume(vol)
+                }
+            }
+            PlayerCmd.TogglePause => {
+                paused = !paused
+                if speaker_opt is .Some(sp) {
+                    if paused { sp.pause() } else { sp.resume() }
+                }
+            }
+            PlayerCmd.Play { track } => {
+                paused = false
+                let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Resolving stream..." })
+                let stream_res = try { ytmusic.resolve_stream(track.id)? }
+                let stream = match move stream_res {
+                    .Ok(st) => move st
+                    .Err(e) => {
+                        let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Stream error: ${e.describe()}" })
+                        continue
+                    }
+                }
+
+                if speaker_opt is .Some(sp) {
+                    sp.flush()
+                    sp.set_volume(cur_vol)
+                    sp.resume()
+                    let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Playing (${stream.client_name})" })
+
+                    // Decode audio stream to 48kHz stereo f32le PCM and feed the cross-platform miniaudio speaker
+                    let ff = std.sys.command("ffmpeg")
+                    ff.args = [
+                        "-loglevel", "error",
+                        "-user_agent", stream.user_agent.clone(),
+                        "-i", stream.url.clone(),
+                        "-f", "f32le",
+                        "-acodec", "pcm_f32le",
+                        "-ac", "2",
+                        "-ar", "48000",
+                        "pipe:1",
+                    ]
+                    let out_opt: Option<std.sys.Output> = try { std.sys.Process.run(ff)? }
+                    match move out_opt {
+                        .Some(output) => {
+                            let samples: Vec<f32> = []
+                            let _ = sound.decode_f32le_bytes(output.stdout, mut samples)
+                            let pos: u64 = 0
+                            let chunk: u64 = 4096
+                            let aborted = false
+                            while pos < samples.len() {
+                                // Check for new player commands while feeding the ring buffer
+                                while cmds.try_recv() is .Ok(next_cmd) {
+                                    match move next_cmd {
+                                        PlayerCmd.Quit => {
+                                            sp.pause()
+                                            return
+                                        }
+                                        PlayerCmd.SetVolume { vol } => {
+                                            cur_vol = vol
+                                            sp.set_volume(vol)
+                                        }
+                                        PlayerCmd.TogglePause => {
+                                            paused = !paused
+                                            if paused { sp.pause() } else { sp.resume() }
+                                        }
+                                        PlayerCmd.Play { track: next_t } => {
+                                            let _ = cmds.try_send(PlayerCmd.Play { track: move next_t })
+                                            aborted = true
+                                            break
+                                        }
+                                    }
+                                }
+                                if aborted { break }
+                                if paused {
+                                    std.sys.Clock.sleep(std.time.millis(30))
+                                    continue
+                                }
+                                let end = if pos + chunk < samples.len() { pos + chunk } else { samples.len() }
+                                let wrote = sp.write(samples[pos..end])
+                                if wrote == 0 {
+                                    std.sys.Clock.sleep(std.time.millis(15))
+                                } else {
+                                    pos += wrote * 2
+                                }
+                            }
+                            if !aborted {
+                                let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Finished" })
+                            }
+                        }
+                        .None => {
+                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Playback decoder error (is ffmpeg installed?)" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        tls.awslc.Sys
+        tls.awslc.Live
+        http.Client.Host
+        sound.AudioSys
+        ui.WindowHost
+    } {
+        let search_ch: std.sync.Channel<SearchJob> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move search_ch)
+        let player_ch: std.sync.Channel<PlayerCmd> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move player_ch)
+        let ui_events: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move ui_events)
+
+        let init_lib = load_library()
+        let state = State { library: move init_lib }
+
+        scope {
+            let t_search = fork { search_worker(search_ch, ui_events) }
+            let t_player = fork { player_worker(player_ch, ui_events) }
+
+            let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer runner.close()
+
+            loop {
+                // Drain background worker events into UI state
+                while ui_events.try_recv() is .Ok(ev) {
+                    on(mut state, move ev, mut ui.Cmds.new<Msg>())
+                    runner.invalidate(ui.app.MAIN)
+                }
+
+                // Dispatch outgoing intents to workers
+                if std.mem.take(mut state.pending_search) is .Some((q, kind)) {
+                    match kind {
+                        SearchKind.Songs => { let _ = search_ch.try_send(SearchJob.Songs { query: move q }) }
+                        SearchKind.Albums => { let _ = search_ch.try_send(SearchJob.Albums { query: move q }) }
+                    }
+                }
+                if std.mem.take(mut state.pending_play) is .Some(track) {
+                    let _ = player_ch.try_send(PlayerCmd.Play { track: move track })
+                }
+                if state.pending_toggle_pause {
+                    state.pending_toggle_pause = false
+                    let _ = player_ch.try_send(PlayerCmd.TogglePause)
+                }
+                if std.mem.take(mut state.pending_volume) is .Some(vol) {
+                    let _ = player_ch.try_send(PlayerCmd.SetVolume { vol })
+                }
+                if state.library_dirty {
+                    state.library_dirty = false
+                    save_library(state.library)
+                }
+
+                let alive = runner.next(
+                    mut state,
+                    { _s, mut sh =>
+                        sh.window(ui.app.MAIN, "Blody", 1180.0, 760.0)
+                        sh.every("pump", std.time.millis(50), Msg.Tick)
+                    },
+                    { _wid, s, mut v => draw(s, mut v) },
+                    { mut s, move m, mut cmds => on(mut s, move m, mut cmds) },
+                )
+                if !alive { break }
+            }
+
+            let _ = search_ch.try_send(SearchJob.Quit)
+            let _ = player_ch.try_send(PlayerCmd.Quit)
+            let _ = t_search.join()
+            let _ = t_player.join()
+        }
+    }
+    0
+}

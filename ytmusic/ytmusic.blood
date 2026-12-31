@@ -1,0 +1,553 @@
+namespace ytmusic
+
+pub enum Error {
+    Http { detail: str }
+    Json { detail: str }
+    Unplayable { status: str, reason: str }
+    NoAudioStream
+}
+
+pub fn Error.describe(e: Error) -> str {
+    match e {
+        Error.Http { detail } => "http error: $detail"
+        Error.Json { detail } => "json error: $detail"
+        Error.Unplayable { status, reason } => "unplayable ($status): $reason"
+        Error.NoAudioStream => "no playable audio stream found"
+    }
+}
+
+pub struct Track {
+    pub id: str
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub duration_sec: u64
+    pub thumb_url: str
+}
+
+pub struct Album {
+    pub browse_id: str
+    pub title: str
+    pub artist: str
+    pub year: str
+    pub thumb_url: str
+}
+
+pub struct AudioStream {
+    pub url: str
+    pub mime_type: str
+    pub itag: u64
+    pub bitrate: u64
+    pub duration_sec: u64
+    pub user_agent: str
+    pub client_name: str
+}
+
+pub const FILTER_SONG: str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+pub const FILTER_ALBUM: str = "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
+
+const ORIGIN_YTM: str = "https://music.youtube.com"
+const REFERER_YTM: str = "https://music.youtube.com/"
+const UA_WEB: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+const UA_VR_165: str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+const UA_VR_161: str = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)"
+const UA_VR_143: str = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Oculus Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)"
+const UA_VISION: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+fn jfield(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    c.opt_field(key) catch { _ => .None }
+}
+
+fn jnext(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    c.next_elem() catch { _ => .None }
+}
+
+fn jstr(c: std.json.Cursor, key: str) -> str {
+    c.str_or(key, "") catch { _ => "" }
+}
+
+fn ju64(c: std.json.Cursor, key: str) -> u64 {
+    c.u64_or(key, 0) catch { _ => 0 }
+}
+
+fn json_escape(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8)
+    b.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' {
+            b.push_str("\\\"")
+        } else if c == '\\' {
+            b.push_str("\\\\")
+        } else if c == '\n' {
+            b.push_str("\\n")
+        } else if c == '\r' {
+            b.push_str("\\r")
+        } else if c == '\t' {
+            b.push_str("\\t")
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.push_byte('"')
+    b.to_str() catch { _ => "\"\"" }
+}
+
+fn make_search_body(query: str, params: str) -> str {
+    let q = json_escape(query)
+    let p = json_escape(params)
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"1.20260707.12.00\",\"hl\":\"en\",\"gl\":\"US\"}},\"query\":")
+    out.push_str(q)
+    out.push_str(",\"params\":")
+    out.push_str(p)
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}
+
+fn make_vr_player_body(video_id: str, client_version: str, user_agent: str, visitor_data: str) -> str {
+    let vid = json_escape(video_id)
+    let ver = json_escape(client_version)
+    let ua = json_escape(user_agent)
+    let out = std.bytes.Bytes.with_capacity(448)
+    out.push_str("{\"context\":{\"client\":{\"clientName\":\"ANDROID_VR\",\"clientVersion\":")
+    out.push_str(ver)
+    out.push_str(",\"userAgent\":")
+    out.push_str(ua)
+    out.push_str(",\"osName\":\"Android\",\"osVersion\":\"12\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"androidSdkVersion\":32,\"hl\":\"en\",\"gl\":\"US\"")
+    if !visitor_data.is_empty() {
+        out.push_str(",\"visitorData\":")
+        out.push_str(json_escape(visitor_data))
+    }
+    out.push_str("}},\"videoId\":")
+    out.push_str(vid)
+    out.push_str(",\"contentCheckOk\":true,\"racyCheckOk\":true}")
+    out.to_str() catch { _ => "{}" }
+}
+
+fn make_vision_player_body(video_id: str, visitor_data: str) -> str {
+    let vid = json_escape(video_id)
+    let out = std.bytes.Bytes.with_capacity(384)
+    out.push_str("{\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"hl\":\"en\",\"gl\":\"US\"")
+    if !visitor_data.is_empty() {
+        out.push_str(",\"visitorData\":")
+        out.push_str(json_escape(visitor_data))
+    }
+    out.push_str("}},\"videoId\":")
+    out.push_str(vid)
+    out.push_str(",\"contentCheckOk\":true,\"racyCheckOk\":true}")
+    out.to_str() catch { _ => "{}" }
+}
+
+fn post_json(url: str, body: str, user_agent: str, client_id: str, client_ver: str, is_web: bool, visitor_data: str) -> Vec<u8> needs { http.Client } fails { Error } {
+    let req0 = http.ClientRequest.post(url)
+        .with_json_body(body)
+        .with_max_response_bytes(16 * 1024 * 1024)
+    let req = try {
+        let r1 = req0
+            .with_header("User-Agent", user_agent)?
+            .with_header("X-YouTube-Client-Name", client_id)?
+            .with_header("X-YouTube-Client-Version", client_ver)?
+            .with_header("Accept-Language", "en-US,en;q=0.9")?
+        let r2 = if !visitor_data.is_empty() {
+            r1.with_header("X-Goog-Visitor-Id", visitor_data)?
+        } else {
+            r1
+        }
+        if is_web {
+            r2.with_header("Origin", ORIGIN_YTM)?.with_header("Referer", REFERER_YTM)?
+        } else {
+            r2
+        }
+    } catch {
+        _ => fail Error.Http { detail: "invalid request header" }
+    }
+    let resp = http.Client.execute(req) catch {
+        e => fail Error.Http { detail: e.describe() }
+    }
+    if !resp.is_ok() {
+        fail Error.Http { detail: "non-2xx response from YouTube Music" }
+    }
+    resp.bytes().to_vec()
+}
+
+pub fn fetch_visitor_data() -> str needs { http.Client } {
+    let body = "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"1.20260707.12.00\",\"hl\":\"en\",\"gl\":\"US\"}}}"
+    let raw = post_json(
+        "https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+        body,
+        UA_WEB,
+        "67",
+        "1.20260707.12.00",
+        true,
+        "",
+    ) catch { _ => return "" }
+    let root = std.json.Cursor.new(raw)
+    let .Some(rc) = jfield(root, "responseContext") else { return "" }
+    jstr(rc, "visitorData")
+}
+
+pub fn search_songs(query: str) -> Vec<Track> needs { http.Client } fails { Error } {
+    let body = make_search_body(query, FILTER_SONG)
+    let raw = post_json(
+        "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+        body,
+        UA_WEB,
+        "67",
+        "1.20260707.12.00",
+        true,
+        "",
+    )?
+    parse_search_songs(raw)?
+}
+
+pub fn search_albums(query: str) -> Vec<Album> needs { http.Client } fails { Error } {
+    let body = make_search_body(query, FILTER_ALBUM)
+    let raw = post_json(
+        "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+        body,
+        UA_WEB,
+        "67",
+        "1.20260707.12.00",
+        true,
+        "",
+    )?
+    parse_search_albums(raw)?
+}
+
+pub fn resolve_stream(video_id: str) -> AudioStream needs { http.Client } fails { Error } {
+    let visitor = fetch_visitor_data()
+    let url = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+    let r0 = try {
+        let raw = post_json(url, make_vr_player_body(video_id, "1.65.10", UA_VR_165, visitor), UA_VR_165, "28", "1.65.10", false, visitor)?
+        parse_player_stream(raw, UA_VR_165, "ANDROID_VR_165")?
+    }
+    if r0 is .Ok(stream) {
+        return stream
+    }
+    let r1 = try {
+        let raw = post_json(url, make_vr_player_body(video_id, "1.61.48", UA_VR_161, visitor), UA_VR_161, "28", "1.61.48", false, visitor)?
+        parse_player_stream(raw, UA_VR_161, "ANDROID_VR_161")?
+    }
+    if r1 is .Ok(stream) {
+        return stream
+    }
+    let r2 = try {
+        let raw = post_json(url, make_vr_player_body(video_id, "1.43.32", UA_VR_143, visitor), UA_VR_143, "28", "1.43.32", false, visitor)?
+        parse_player_stream(raw, UA_VR_143, "ANDROID_VR_143")?
+    }
+    if r2 is .Ok(stream) {
+        return stream
+    }
+    let raw3 = post_json(url, make_vision_player_body(video_id, visitor), UA_VISION, "101", "1.02", false, visitor)?
+    parse_player_stream(raw3, UA_VISION, "VISIONOS")?
+}
+
+pub fn parse_duration_sec(text: str) -> u64 {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return 0
+    }
+    let parts = trimmed.split(":")
+    if parts.len() == 2 {
+        let m = std.num.parse_u64(parts[0]) catch { _ => return 0 }
+        let s = std.num.parse_u64(parts[1]) catch { _ => return 0 }
+        return m * 60 + s
+    }
+    if parts.len() == 3 {
+        let h = std.num.parse_u64(parts[0]) catch { _ => return 0 }
+        let m = std.num.parse_u64(parts[1]) catch { _ => return 0 }
+        let s = std.num.parse_u64(parts[2]) catch { _ => return 0 }
+        return h * 3600 + m * 60 + s
+    }
+    0
+}
+
+fn read_runs_text(c: std.json.Cursor) -> str {
+    let .Some(runs) = jfield(c, "runs") else { return "" }
+    let out = std.bytes.Bytes.new()
+    let cur = runs
+    loop {
+        let .Some(el) = jnext(mut cur) else { break }
+        out.push_str(jstr(el, "text"))
+    }
+    out.to_str() catch { _ => "" }
+}
+
+fn read_last_thumb(renderer: std.json.Cursor) -> str {
+    let .Some(t1) = jfield(renderer, "thumbnail") else { return "" }
+    let .Some(t2) = jfield(t1, "musicThumbnailRenderer") else { return "" }
+    let .Some(t3) = jfield(t2, "thumbnail") else { return "" }
+    let .Some(thumbs) = jfield(t3, "thumbnails") else { return "" }
+    let best = ""
+    let cur = thumbs
+    loop {
+        let .Some(el) = jnext(mut cur) else { break }
+        let u = jstr(el, "url")
+        if !u.is_empty() {
+            best = u
+        }
+    }
+    best
+}
+
+fn extract_song_from_mrlir(item: std.json.Cursor) -> Option<Track> {
+    let .Some(pid) = jfield(item, "playlistItemData") else { return .None }
+    let video_id = jstr(pid, "videoId")
+    if video_id.is_empty() {
+        return .None
+    }
+
+    let title = ""
+    let artist = ""
+    let album = ""
+    let duration_sec: u64 = 0
+
+    let .Some(cols) = jfield(item, "flexColumns") else { return .None }
+    let col_idx: u64 = 0
+    let cur = cols
+    loop {
+        let .Some(col) = jnext(mut cur) else { break }
+        let .Some(fc) = jfield(col, "musicResponsiveListItemFlexColumnRenderer") else {
+            col_idx += 1
+            continue
+        }
+        let .Some(txt) = jfield(fc, "text") else {
+            col_idx += 1
+            continue
+        }
+        if col_idx == 0 {
+            title = read_runs_text(txt)
+        } else if col_idx == 1 {
+            let .Some(runs) = jfield(txt, "runs") else {
+                col_idx += 1
+                continue
+            }
+            let rcur = runs
+            let segs: Vec<str> = []
+            loop {
+                let .Some(r) = jnext(mut rcur) else { break }
+                let trimmed = jstr(r, "text").trim()
+                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Song" {
+                    segs.push(trimmed)
+                }
+            }
+            if segs.len() >= 1 {
+                artist = segs[0].clone()
+            }
+            if segs.len() >= 2 {
+                let last = segs[segs.len() - 1].clone()
+                let dur = parse_duration_sec(last)
+                if dur > 0 {
+                    duration_sec = dur
+                    if segs.len() >= 3 {
+                        album = segs[segs.len() - 2].clone()
+                    }
+                } else {
+                    album = segs[1].clone()
+                }
+            }
+        }
+        col_idx += 1
+    }
+
+    if title.is_empty() {
+        return .None
+    }
+    .Some(Track {
+        id: video_id
+        title: title
+        artist: artist
+        album: album
+        duration_sec: duration_sec
+        thumb_url: read_last_thumb(item)
+    })
+}
+
+fn extract_album_from_mrlir(item: std.json.Cursor) -> Option<Album> {
+    let .Some(nav) = jfield(item, "navigationEndpoint") else { return .None }
+    let .Some(be) = jfield(nav, "browseEndpoint") else { return .None }
+    let browse_id = jstr(be, "browseId")
+    if browse_id.is_empty() {
+        return .None
+    }
+
+    let title = ""
+    let artist = ""
+    let year = ""
+
+    let .Some(cols) = jfield(item, "flexColumns") else { return .None }
+    let col_idx: u64 = 0
+    let cur = cols
+    loop {
+        let .Some(col) = jnext(mut cur) else { break }
+        let .Some(fc) = jfield(col, "musicResponsiveListItemFlexColumnRenderer") else {
+            col_idx += 1
+            continue
+        }
+        let .Some(txt) = jfield(fc, "text") else {
+            col_idx += 1
+            continue
+        }
+        if col_idx == 0 {
+            title = read_runs_text(txt)
+        } else if col_idx == 1 {
+            let .Some(runs) = jfield(txt, "runs") else {
+                col_idx += 1
+                continue
+            }
+            let rcur = runs
+            let segs: Vec<str> = []
+            loop {
+                let .Some(r) = jnext(mut rcur) else { break }
+                let trimmed = jstr(r, "text").trim()
+                if !trimmed.is_empty() && trimmed != "•" && trimmed != "Album" && trimmed != "EP" && trimmed != "Single" {
+                    segs.push(trimmed)
+                }
+            }
+            if segs.len() >= 1 {
+                artist = segs[0].clone()
+            }
+            if segs.len() >= 2 {
+                year = segs[segs.len() - 1].clone()
+            }
+        }
+        col_idx += 1
+    }
+
+    if title.is_empty() {
+        return .None
+    }
+    .Some(Album {
+        browse_id: browse_id
+        title: title
+        artist: artist
+        year: year
+        thumb_url: read_last_thumb(item)
+    })
+}
+
+fn find_search_shelves(root: std.json.Cursor) -> Option<std.json.Cursor> {
+    let .Some(c1) = jfield(root, "contents") else { return .None }
+    let .Some(c2) = jfield(c1, "tabbedSearchResultsRenderer") else { return .None }
+    let .Some(tabs) = jfield(c2, "tabs") else { return .None }
+    let tab0 = tabs.index(0) catch { _ => return .None }
+    let .Some(tr) = jfield(tab0, "tabRenderer") else { return .None }
+    let .Some(tc) = jfield(tr, "content") else { return .None }
+    let .Some(slr) = jfield(tc, "sectionListRenderer") else { return .None }
+    jfield(slr, "contents")
+}
+
+pub fn parse_search_songs(raw: [u8]) -> Vec<Track> fails { Error } {
+    let root = std.json.Cursor.new(raw)
+    let tracks: Vec<Track> = []
+    let .Some(sections) = find_search_shelves(root) else {
+        return tracks
+    }
+    let scur = sections
+    loop {
+        let .Some(sec) = jnext(mut scur) else { break }
+        let .Some(shelf) = jfield(sec, "musicShelfRenderer") else { continue }
+        let .Some(items) = jfield(shelf, "contents") else { continue }
+        let icur = items
+        loop {
+            let .Some(entry) = jnext(mut icur) else { break }
+            let .Some(mrlir) = jfield(entry, "musicResponsiveListItemRenderer") else { continue }
+            if extract_song_from_mrlir(mrlir) is .Some(t) {
+                tracks.push(t)
+            }
+        }
+    }
+    tracks
+}
+
+pub fn parse_search_albums(raw: [u8]) -> Vec<Album> fails { Error } {
+    let root = std.json.Cursor.new(raw)
+    let albums: Vec<Album> = []
+    let .Some(sections) = find_search_shelves(root) else {
+        return albums
+    }
+    let scur = sections
+    loop {
+        let .Some(sec) = jnext(mut scur) else { break }
+        let .Some(shelf) = jfield(sec, "musicShelfRenderer") else { continue }
+        let .Some(items) = jfield(shelf, "contents") else { continue }
+        let icur = items
+        loop {
+            let .Some(entry) = jnext(mut icur) else { break }
+            let .Some(mrlir) = jfield(entry, "musicResponsiveListItemRenderer") else { continue }
+            if extract_album_from_mrlir(mrlir) is .Some(a) {
+                albums.push(a)
+            }
+        }
+    }
+    albums
+}
+
+pub fn parse_player_stream(raw: [u8], user_agent: str, client_name: str) -> AudioStream fails { Error } {
+    let root = std.json.Cursor.new(raw)
+    if jfield(root, "playabilityStatus") is .Some(ps) {
+        let status = jstr(ps, "status")
+        if !status.is_empty() && status != "OK" {
+            let reason = jstr(ps, "reason")
+            fail Error.Unplayable { status: status, reason: reason }
+        }
+    }
+
+    let duration_sec: u64 = 0
+    if jfield(root, "videoDetails") is .Some(vd) {
+        let len_s = jstr(vd, "lengthSeconds")
+        duration_sec = std.num.parse_u64(len_s) catch { _ => 0 }
+    }
+
+    let .Some(sd) = jfield(root, "streamingData") else {
+        fail Error.NoAudioStream
+    }
+    let .Some(af) = jfield(sd, "adaptiveFormats") else {
+        fail Error.NoAudioStream
+    }
+
+    let best_url = ""
+    let best_mime = ""
+    let best_itag: u64 = 0
+    let best_bitrate: u64 = 0
+    let best_score: u64 = 0
+
+    let cur = af
+    loop {
+        let .Some(fmt) = jnext(mut cur) else { break }
+        let mime = jstr(fmt, "mimeType")
+        if !mime.starts_with("audio/") {
+            continue
+        }
+        let u = jstr(fmt, "url")
+        if u.is_empty() {
+            continue
+        }
+        let bitrate = ju64(fmt, "bitrate")
+        let itag = ju64(fmt, "itag")
+        let bonus: u64 = if mime.starts_with("audio/webm") { 50000 } else if mime.starts_with("audio/mp4") { 40000 } else { 0 }
+        let score = bitrate + bonus
+        if score > best_score {
+            best_score = score
+            best_url = u
+            best_mime = mime
+            best_itag = itag
+            best_bitrate = bitrate
+        }
+    }
+
+    if best_url.is_empty() {
+        fail Error.NoAudioStream
+    }
+
+    AudioStream {
+        url: best_url
+        mime_type: best_mime
+        itag: best_itag
+        bitrate: best_bitrate
+        duration_sec: duration_sec
+        user_agent: user_agent.clone()
+        client_name: client_name.clone()
+    }
+}

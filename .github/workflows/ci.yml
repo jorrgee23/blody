@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check-and-test-linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux UI & audio dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld pkg-config \
+            libwayland-dev libxcb1-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig1-dev \
+            libvulkan-dev libasound2-dev
+
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood toolchain
+        run: blood --version
+
+      - name: Check & test workspace
+        run: |
+          blood check
+          blood test
+
+  check-and-test-windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.28
+        shell: pwsh
+        run: |
+          $url = "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1"
+          Invoke-WebRequest -Uri $url -OutFile install.ps1
+          pwsh -File install.ps1 -Version 0.0.28
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Blood toolchain
+        shell: pwsh
+        run: blood --version
+
+      - name: Check & test workspace
+        shell: pwsh
+        run: |
+          blood check
+          blood test
