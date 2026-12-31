@@ -9,16 +9,23 @@ fn fill_rect_tri(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: 
     c.tri_solid(pt(x0, y0), pt(x1, y1), pt(x0, y1), ink, 0u32)
 }
 
-/// Crisp geometric Blody emblem: sharp square with 3 equalizer bars.
-pub fn draw_blody_mark(mut v: ui.View<Msg>, key: str, size: f32, accent: ThemeColor, fg: ui.Color) {
-    let border_ink = accent.to_ui(1.0)
-    let bar_ink = fg
+/// Crisp geometric fallback matching the official Blody Bauhaus 'B' emblem:
+/// obsidian backdrop (#050505), warm bone stem & upper bowl (#D8D2C8), crimson lower bowl (#8A1C24).
+pub fn draw_blody_mark(mut v: ui.View<Msg>, key: str, size: f32, _accent: ThemeColor, _fg: ui.Color) {
+    let bg_ink = ui.Color.from_rgb(0x050505, 1.0)
+    let bone_ink = ui.Color.from_rgb(0xD8D2C8, 1.0)
+    let crimson_ink = ui.Color.from_rgb(0x8A1C24, 1.0)
     v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
-        fill_rect_tri(mut c, 0.0, 0.0, size, size, border_ink)
         let s = size
-        fill_rect_tri(mut c, s * 0.22, s * 0.42, s * 0.34, s * 0.78, bar_ink)
-        fill_rect_tri(mut c, s * 0.44, s * 0.22, s * 0.56, s * 0.78, bar_ink)
-        fill_rect_tri(mut c, s * 0.66, s * 0.36, s * 0.78, s * 0.78, bar_ink)
+        fill_rect_tri(mut c, 0.0, 0.0, s, s, bg_ink)
+        // Left vertical stem (#D8D2C8)
+        fill_rect_tri(mut c, s * 0.25, s * 0.20, s * 0.37, s * 0.80, bone_ink)
+        // Upper bowl (#D8D2C8)
+        fill_rect_tri(mut c, s * 0.41, s * 0.20, s * 0.62, s * 0.48, bone_ink)
+        c.tri_solid(pt(s * 0.62, s * 0.20), pt(s * 0.74, s * 0.34), pt(s * 0.62, s * 0.48), bone_ink, 0u32)
+        // Lower bowl (#8A1C24)
+        fill_rect_tri(mut c, s * 0.41, s * 0.52, s * 0.64, s * 0.80, crimson_ink)
+        c.tri_solid(pt(s * 0.64, s * 0.52), pt(s * 0.77, s * 0.66), pt(s * 0.64, s * 0.80), crimson_ink, 0u32)
     }
 }
 

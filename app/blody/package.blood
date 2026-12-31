@@ -1,6 +1,13 @@
 Package {
     name: "blody"
     entry: "blody.main"
+    windows: Windows {
+        icon: "blody.ico"
+        product: "Blody"
+        description: "Lightweight native YouTube Music player written in Blood"
+        company: "Blody"
+        copyright: "MIT License"
+    }
     deps: [
         Dep { name: "ytmusic", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "sound", allow_ffi: true }

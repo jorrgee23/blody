@@ -377,6 +377,18 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
     }
 }
 
+fn load_logo_image() -> Option<image.Image> needs { std.sys.Fs } {
+    let paths: Vec<str> = ["assets/logo-150.png", "assets/logo.png"]
+    for i in 0..paths.len() {
+        let raw = std.sys.Fs.read(paths[i]) catch { _ => continue }
+        let decoded = image.decode(raw, image.Caps {}) catch { _ => continue }
+        if decoded.w > 0 && decoded.h > 0 {
+            return .Some(move decoded)
+        }
+    }
+    .None
+}
+
 pub fn main() -> u8 {
     provide {
         tls.awslc.Sys
@@ -404,6 +416,8 @@ pub fn main() -> u8 {
             locale_label: locale_label
         }
         let covers = Covers.new()
+        let pending_logo: Option<image.Image> = load_logo_image()
+        let logo_id = ui.ImageId.none()
 
         scope {
             let t_search = fork { search_worker(locale, search_ch, ui_events) }
@@ -417,6 +431,21 @@ pub fn main() -> u8 {
             defer runner.close()
 
             loop {
+                if logo_id == ui.ImageId.none() {
+                    if std.mem.take(mut pending_logo) is .Some(img) {
+                        let up = ui.ImageId.none()
+                        let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                            up = w.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+                        }
+                        if up != ui.ImageId.none() {
+                            logo_id = up
+                            runner.invalidate(ui.app.MAIN)
+                        } else {
+                            pending_logo = .Some(move img)
+                        }
+                    }
+                }
+
                 while ui_events.try_recv() is .Ok(ev) {
                     on(mut state, move ev, mut ui.Cmds.new<Msg>())
                     runner.invalidate(ui.app.MAIN)
@@ -474,7 +503,7 @@ pub fn main() -> u8 {
                         sh.on_change { info => Msg.Resized { w: info.w, h: info.h } }
                         sh.every("pump", std.time.millis(50), Msg.Tick)
                     },
-                    { _wid, s, mut v => draw(s, covers, mut v) },
+                    { _wid, s, mut v => draw(s, covers, logo_id, mut v) },
                     { mut s, move m, mut cmds => on(mut s, move m, mut cmds) },
                 )
                 if !alive { break }

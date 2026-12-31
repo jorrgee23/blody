@@ -1,13 +1,15 @@
 namespace blody
 
 fn c_bg() -> ui.Color { ui.Color.from_rgb(0x0D0D10, 1.0) }
+fn c_sidebar() -> ui.Color { ui.Color.from_rgb(0x09090B, 1.0) }
 fn c_surface() -> ui.Color { ui.Color.from_rgb(0x17171C, 1.0) }
-fn c_surface_hover() -> ui.Color { ui.Color.from_rgb(0x202028, 1.0) }
-fn c_track_bg() -> ui.Color { ui.Color.from_rgb(0x2A2A34, 1.0) }
-fn c_border() -> ui.Color { ui.Color.from_rgb(0x24242C, 1.0) }
-fn c_fg() -> ui.Color { ui.Color.from_rgb(0xFFFFFF, 1.0) }
-fn c_muted() -> ui.Color { ui.Color.from_rgb(0x9A9AA8, 1.0) }
-fn c_dim() -> ui.Color { ui.Color.from_rgb(0x6E6E7C, 1.0) }
+fn c_surface_hover() -> ui.Color { ui.Color.from_rgb(0x1F1F26, 1.0) }
+fn c_track_bg() -> ui.Color { ui.Color.from_rgb(0x28272F, 1.0) }
+fn c_border() -> ui.Color { ui.Color.from_rgb(0x24242B, 1.0) }
+fn c_fg() -> ui.Color { ui.Color.from_rgb(0xF4F1EC, 1.0) }
+fn c_bone() -> ui.Color { ui.Color.from_rgb(0xD8D2C8, 1.0) }
+fn c_muted() -> ui.Color { ui.Color.from_rgb(0x9A958E, 1.0) }
+fn c_dim() -> ui.Color { ui.Color.from_rgb(0x6B6762, 1.0) }
 
 fn font_h1() -> ui.Font { ui.Font { size_pt: 24.0, face: ui.FACE_BOLD, explicit_face: true } }
 fn font_h2() -> ui.Font { ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD, explicit_face: true } }
@@ -81,17 +83,22 @@ fn draw_header_band(mut v: ui.View<Msg>, key: str, accent: ThemeColor, body: |mu
     }
 }
 
-fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
+fn draw_sidebar(s: State, logo_id: ui.ImageId, mut v: ui.View<Msg>) {
     let st_side = v.style(ui.Style {
-        bg: .Some(c_bg())
+        bg: .Some(c_sidebar())
         border_w: 1.0
         border: .Some(c_border())
         radius: 0.0
         pad: ui.Insets.all(18.0)
     })
     let st_brand = v.style(ui.Style {
-        color: .Some(c_fg())
+        color: .Some(c_bone())
         font: font_h1()
+    })
+    let st_logo = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        radius: 0.0
+        clip_children: true
     })
     let st_sec = v.style(ui.Style {
         color: .Some(c_dim())
@@ -124,9 +131,13 @@ fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
     }
 
     v.col("sidebar", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fill, gap: 8.0, style: st_side }) { mut v =>
-        // Clean brand header: Blody emblem + BLODY only, nothing underneath
+        // Clean brand header: official Blody logo + BLODY wordmark only
         v.row("brand_box", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: 2.0, top: 4.0, right: 2.0, bottom: 18.0, specified: true } }) { mut v =>
-            draw_blody_mark(mut v, "brand_logo", 28.0, s.accent, c_fg())
+            if logo_id != ui.ImageId.none() {
+                v.image_styled("brand_logo", ui.Size.new(32.0, 32.0), logo_id, st_logo)
+            } else {
+                draw_blody_mark(mut v, "brand_logo", 32.0, s.accent, c_fg())
+            }
             v.text("brand", "BLODY", st_brand)
         }
 
@@ -741,7 +752,7 @@ fn draw_shortcuts_overlay(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn draw(s: State, covers: Covers, mut v: ui.View<Msg>) {
+pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let ctrl = ui.Mods { ctrl: true }
     let typing_page = s.page == .Search || s.page == .Playlists
@@ -771,7 +782,7 @@ pub fn draw(s: State, covers: Covers, mut v: ui.View<Msg>) {
     v.stack("root_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_sidebar(s, mut v)
+                draw_sidebar(s, logo_id, mut v)
                 draw_main(s, covers, mut v)
             }
             draw_player_bar(s, covers, mut v)

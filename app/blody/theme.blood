@@ -8,7 +8,8 @@ pub struct ThemeColor {
 }
 
 pub fn ThemeColor.default_neutral() -> ThemeColor {
-    ThemeColor { r: 82, g: 88, b: 102 }
+    // Official Blody logo crimson (#8A1C24) — 8.5:1 WCAG contrast against white text
+    ThemeColor { r: 138, g: 28, b: 36 }
 }
 
 fn srgb_channel_to_linear(c: u8) -> f64 {
