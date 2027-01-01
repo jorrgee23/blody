@@ -27,7 +27,7 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 - **Dynamic Cover Color Theming** — Extracts the dominant color from the currently playing track's cover art (slightly desaturated and WCAG-clamped to `≥ 4.5:1` contrast against white text) for subtle header and player-bar gradients.
 - **Live Search-as-You-Type** — Rectangular search bar with debounced live queries (`WEB_REMIX` InnerTube) and crisp `480×480` square track cards.
 - **Direct Liked Songs & Custom Playlists** — Local persistent library stored at `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows), with zero login required.
-- **Localized Explore** — Automatically detects your OS language and region (`LC_ALL`, `LANG`, etc.) to show popular albums in a 4-column grid; click any album to browse and play its full tracklist.
+- **Global Top Albums** — Explore shows the most-listened albums globally right now in a 4-column grid; click any album to browse and play its full YouTube Music tracklist.
 - **Instant 0%–100% Seeking** — Uses YouTube Music HLS audio-only AAC-LC (`128 kbps`, `44.1 kHz`) decoded natively via embedded `uaac.h` over `miniaudio`, avoiding the 1 MB `HTTP 403` cap on direct unauthenticated streams.
 - **Continuous Player Bar & Vector Icons** — Single continuous progress and volume bars with crisp square thumbs, drag-and-click seeking, shuffle, repeat, mute, and custom centered canvas vector icons.
 
@@ -63,10 +63,15 @@ Install `wgpu-native` v29 into `/usr/local` for the Vulkan/Wayland GPU renderer 
 
 ```sh
 ./scripts/build-linux.sh
-./out/blody
+./scripts/install-linux.sh
+blody
 ```
 
+`install-linux.sh` installs the binary to `~/.local/bin/blody`, copies the Blody logo icons (`128×128`, `256×256`, `512×512`) into `~/.local/share/icons/hicolor/`, and installs `~/.local/share/applications/blody.desktop` (`StartupWMClass=blody`) so Wayland/X11 docks and launchers show the Blody icon.
+
 ### Windows & Checks
+
+On Windows, `app/blody/blody.ico` (multi-size 16–256 px) is embedded directly into the executable via `app/blody/package.blood`.
 
 ```sh
 blood check

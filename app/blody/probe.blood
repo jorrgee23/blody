@@ -8,6 +8,37 @@ pub fn main() -> u8 {
         sound.AudioSys
     } {
         let args = std.os.args()
+        if args.len() > 0 && args[0] == "--explore" {
+            let _ = std.sys.Stdio.write_out("Fetching global top albums...\n") catch { _ => () }
+            let albums = ytmusic.explore_albums(ytmusic.Locale {}) catch {
+                e => {
+                    let _ = std.sys.Stdio.write_out("Explore failed: ${e.describe()}\n") catch { _ => () }
+                    return 1
+                }
+            }
+            let _ = std.sys.Stdio.write_out("Found ${albums.len()} albums:\n") catch { _ => () }
+            for i in 0..albums.len() {
+                let a = albums[i]
+                let _ = std.sys.Stdio.write_out("  [${i + 1}] ${a.title} — ${a.artist} (${a.year}) [${a.browse_id}]\n") catch { _ => () }
+            }
+            if albums.len() > 0 {
+                let first = albums[0]
+                let _ = std.sys.Stdio.write_out("\nResolving tracks for #1: ${first.title} — ${first.artist}\n") catch { _ => () }
+                let tracks = ytmusic.resolve_album_tracks(first.browse_id, first.title, first.artist, first.thumb_url, ytmusic.Locale {}) catch {
+                    e => {
+                        let _ = std.sys.Stdio.write_out("Resolve album tracks failed: ${e.describe()}\n") catch { _ => () }
+                        return 2
+                    }
+                }
+                let _ = std.sys.Stdio.write_out("Resolved ${tracks.len()} tracks:\n") catch { _ => () }
+                let limit = if tracks.len() < 3 { tracks.len() } else { 3 }
+                for i in 0..limit {
+                    let t = tracks[i]
+                    let _ = std.sys.Stdio.write_out("  - [${t.id}] ${t.title} — ${t.artist} (${t.duration_sec}s)\n") catch { _ => () }
+                }
+            }
+            return 0
+        }
         let query = if args.len() > 0 { args[0].clone() } else { "Daft Punk Instant Crush" }
         let _ = std.sys.Stdio.write_out("Searching YouTube Music for: $query\n") catch { _ => () }
         let tracks = ytmusic.search_songs(query) catch {

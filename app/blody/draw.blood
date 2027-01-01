@@ -355,11 +355,11 @@ fn draw_main(s: State, covers: Covers, mut v: ui.View<Msg>) {
             Page.Explore => {
                 draw_header_band(mut v, "ex_hdr", s.accent) { mut v =>
                     v.text("ex_h1", "Explorar", st_h1)
-                    v.text("ex_sub", "Álbumes populares del momento", st_muted)
+                    v.text("ex_sub", "Álbumes más escuchados a nivel mundial", st_muted)
                 }
                 if s.explore_loading {
                     v.col("ex_load", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
-                        v.text("ex_load_t", "Cargando álbumes populares...", st_muted)
+                        v.text("ex_load_t", "Cargando álbumes más escuchados...", st_muted)
                     }
                 } else if s.explore_albums.is_empty() {
                     v.col("ex_empty", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>

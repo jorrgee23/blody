@@ -139,6 +139,79 @@ pub fn upgrade_thumb_url(url: str) -> str {
     url.clone()
 }
 
+/// Upgrades Apple Music RSS artwork URLs from 100x100bb to crisp 500x500bb square covers.
+pub fn upgrade_apple_art_url(url: str) -> str {
+    if url.is_empty() {
+        return ""
+    }
+    let pos = url.find("100x100bb") catch { _ => return url.clone() }
+    let prefix = url[0..pos].clone()
+    let suffix = url[pos + 9..url.len()].clone()
+    "${prefix}500x500bb${suffix}"
+}
+
+fn is_noise_album(title: str, artist: str) -> bool {
+    let t = std.text.ascii_lower_str(title)
+    let a = std.text.ascii_lower_str(artist)
+    let noise: Vec<str> = [
+        "rain sounds",
+        "brown noise",
+        "white noise",
+        "pink noise",
+        "sleep sounds",
+        "for sleep",
+        "relaxation",
+        "lullaby",
+    ]
+    for i in 0..noise.len() {
+        if t.contains(noise[i]) || a.contains(noise[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Parses Apple Music Most Played Albums RSS JSON into deduplicated global top albums.
+pub fn parse_apple_top_albums(raw: [u8]) -> Vec<Album> {
+    let root = std.json.Cursor.new(raw)
+    let albums: Vec<Album> = []
+    let .Some(feed) = jfield(root, "feed") else { return albums }
+    let .Some(results) = jfield(feed, "results") else { return albums }
+    let seen: Set<str> = Set.new()
+    let cur = results
+    loop {
+        if albums.len() >= 20 {
+            break
+        }
+        let .Some(el) = jnext(mut cur) else { break }
+        let title = jstr(el, "name").trim()
+        let artist = jstr(el, "artistName").trim()
+        if title.is_empty() || is_noise_album(title, artist) {
+            continue
+        }
+        let key = "${std.text.ascii_lower_str(title)}|${std.text.ascii_lower_str(artist)}"
+        if seen.contains(key) {
+            continue
+        }
+        let _ = seen.insert(key)
+        let release_date = jstr(el, "releaseDate").trim()
+        let year = if release_date.len() >= 4 {
+            release_date[0..4].clone()
+        } else {
+            ""
+        }
+        let thumb = upgrade_apple_art_url(jstr(el, "artworkUrl100").trim())
+        albums.push(Album {
+            browse_id: "chart:${title}|${artist}"
+            title: title
+            artist: artist
+            year: year
+            thumb_url: thumb
+        })
+    }
+    albums
+}
+
 fn jfield(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
     c.opt_field(key) catch { _ => .None }
 }
@@ -491,50 +564,28 @@ pub fn search_albums(query: str, locale: Locale = Locale {}) -> Vec<Album> needs
     parse_search_albums(raw)?
 }
 
-/// Fetches popular / new albums from YouTube Music Explore in the user's OS language & region.
+/// Fetches the most-listened albums globally right now via Apple Music Most Played RSS,
+/// falling back to a YouTube Music global top albums search if unreachable.
 pub fn explore_albums(locale: Locale) -> Vec<Album> needs { http.Client } fails { Error } {
-    let accept = "${locale.hl}-${locale.gl},${locale.hl};q=0.9"
-    let albums: Vec<Album> = []
-    let seen: Set<str> = Set.new()
-
-    let body = make_browse_body("FEmusic_explore", locale)
     if (try {
-        post_json(
-            "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
-            body,
+        fetch_url(
+            "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/32/albums.json",
             UA_WEB,
-            "67",
-            "1.20260707.12.00",
-            true,
-            "",
-            accept,
         )?
     }) is .Ok(raw) {
-        let parsed = parse_explore_albums(raw)
-        for i in 0..parsed.len() {
-            if !seen.contains(parsed[i].browse_id) {
-                let _ = seen.insert(parsed[i].browse_id.clone())
-                albums.push(parsed[i].clone())
-            }
+        let top = parse_apple_top_albums(raw)
+        if !top.is_empty() {
+            return top
         }
     }
 
-    if albums.len() < 12 {
-        let q = match locale.hl {
-            "es" => "albumes populares 2026 exitos"
-            "fr" => "albums populaires 2026"
-            "de" => "beliebte alben 2026"
-            "pt" => "albuns populares 2026"
-            "it" => "album popolari 2026"
-            "ja" => "人気 アルバム 2026"
-            _ => "popular albums 2026 top hits"
-        }
-        if (try { search_albums(q, locale)? }) is .Ok(more) {
-            for i in 0..more.len() {
-                if !seen.contains(more[i].browse_id) && albums.len() < 20 {
-                    let _ = seen.insert(more[i].browse_id.clone())
-                    albums.push(more[i].clone())
-                }
+    let albums: Vec<Album> = []
+    let seen: Set<str> = Set.new()
+    if (try { search_albums("top global albums hits", locale)? }) is .Ok(more) {
+        for i in 0..more.len() {
+            if !seen.contains(more[i].browse_id) && albums.len() < 20 {
+                let _ = seen.insert(more[i].browse_id.clone())
+                albums.push(more[i].clone())
             }
         }
     }
@@ -555,6 +606,43 @@ pub fn get_album_tracks(browse_id: str, album_title: str, album_artist: str, alb
         "${locale.hl}-${locale.gl},${locale.hl};q=0.9",
     )?
     parse_album_tracks(raw, album_title, album_artist, album_thumb)
+}
+
+/// Resolves an album's tracklist whether it already has a YouTube `MPREb_` browseId
+/// or comes from the global chart (`chart:...`).
+pub fn resolve_album_tracks(browse_id: str, album_title: str, album_artist: str, album_thumb: str, locale: Locale = Locale {}) -> Vec<Track> needs { http.Client } fails { Error } {
+    if browse_id.starts_with("MPREb_") {
+        return get_album_tracks(browse_id, album_title, album_artist, album_thumb, locale)?
+    }
+
+    let q = "$album_title $album_artist"
+    if (try { search_albums(q, locale)? }) is .Ok(albs) {
+        if !albs.is_empty() {
+            let target_lower = std.text.ascii_lower_str(album_title)
+            let chosen_id = ""
+            for i in 0..albs.len() {
+                if albs[i].browse_id.starts_with("MPREb_") {
+                    let cand_lower = std.text.ascii_lower_str(albs[i].title)
+                    if cand_lower.contains(target_lower) || target_lower.contains(cand_lower) {
+                        chosen_id = albs[i].browse_id.clone()
+                        break
+                    }
+                    if chosen_id.is_empty() {
+                        chosen_id = albs[i].browse_id.clone()
+                    }
+                }
+            }
+            if !chosen_id.is_empty() {
+                if (try { get_album_tracks(chosen_id, album_title, album_artist, album_thumb, locale)? }) is .Ok(ts) {
+                    if !ts.is_empty() {
+                        return ts
+                    }
+                }
+            }
+        }
+    }
+
+    search_songs(q, locale)?
 }
 
 pub fn resolve_stream(video_id: str) -> AudioStream needs { http.Client } fails { Error } {

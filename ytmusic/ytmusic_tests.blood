@@ -85,3 +85,24 @@ test "parse_player_stream selects highest quality audio format" {
     assert(s.duration_sec == 240)
     assert(s.bitrate == 145000)
 }
+
+test "parse_apple_top_albums parses global chart, upgrades art, and filters sleep noise" {
+    let sample = """
+        {"feed":{"results":[
+            {"name":"GNX","artistName":"Kendrick Lamar","releaseDate":"2024-11-22","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg"},
+            {"name":"Rain Sounds For Sleep","artistName":"Sleep Co","releaseDate":"2023-01-01","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/b/100x100bb.jpg"},
+            {"name":"gnx","artistName":"Kendrick Lamar","releaseDate":"2024-11-22","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg"},
+            {"name":"Brown Noise: Loops","artistName":"Ambient Labs","releaseDate":"2022-05-01","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/c/100x100bb.jpg"},
+            {"name":"DeBÍ TiRAR MáS FOToS","artistName":"Bad Bunny","releaseDate":"2025-01-05","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/d/100x100bb.jpg"}
+        ]}}
+        """
+    let albums = parse_apple_top_albums(std.bytes.of_str(sample))
+    assert(albums.len() == 2)
+    assert(albums[0].title == "GNX")
+    assert(albums[0].artist == "Kendrick Lamar")
+    assert(albums[0].year == "2024")
+    assert(albums[0].thumb_url == "https://is1-ssl.mzstatic.com/image/thumb/a/500x500bb.jpg")
+    assert(albums[0].browse_id == "chart:GNX|Kendrick Lamar")
+    assert(albums[1].title == "DeBÍ TiRAR MáS FOToS")
+    assert(albums[1].year == "2025")
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Blody
+Comment=Ultra-lightweight native YouTube Music player
+Exec=blody
+Icon=blody
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+StartupNotify=true
+StartupWMClass=blody

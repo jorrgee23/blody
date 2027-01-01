@@ -75,7 +75,7 @@ fn search_worker(
             }
             SearchJob.AlbumTracks { album } => {
                 let res = try {
-                    ytmusic.get_album_tracks(album.browse_id, album.title, album.artist, album.thumb_url, locale)?
+                    ytmusic.resolve_album_tracks(album.browse_id, album.title, album.artist, album.thumb_url, locale)?
                 }
                 let out: Vec<SavedTrack> = []
                 if move res is .Ok(raw_tracks) {
@@ -377,8 +377,18 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
     }
 }
 
-fn load_logo_image() -> Option<image.Image> needs { std.sys.Fs } {
+fn load_logo_image() -> Option<image.Image> needs { std.sys.Fs, std.sys.Env } {
     let paths: Vec<str> = ["assets/logo-150.png", "assets/logo.png"]
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            paths.push("$home/.local/share/icons/hicolor/256x256/apps/blody.png")
+        }
+    }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
+        if !la.is_empty() {
+            paths.push("$la/Blody/logo.png")
+        }
+    }
     for i in 0..paths.len() {
         let raw = std.sys.Fs.read(paths[i]) catch { _ => continue }
         let decoded = image.decode(raw, image.Caps {}) catch { _ => continue }
