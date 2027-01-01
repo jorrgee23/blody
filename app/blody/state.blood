@@ -253,6 +253,38 @@ fn trigger_search(mut s: State, query: str) {
     s.pending_search = .Some((s.search_seq, q))
 }
 
+pub fn mini_display_track(s: State) -> Option<(SavedTrack, str)> {
+    if s.now_playing is .Some(t) {
+        return .Some((t.clone(), ""))
+    }
+    if !s.queue.is_empty() {
+        let idx = if s.queue_index < s.queue.len() { s.queue_index } else { 0 }
+        return .Some((s.queue[idx].clone(), "A continuación"))
+    }
+    if !s.library.recent.is_empty() {
+        return .Some((s.library.recent[0].clone(), "Última escuchada"))
+    }
+    if !s.library.liked.is_empty() {
+        return .Some((s.library.liked[0].clone(), "De tus Me gustas"))
+    }
+    if !s.song_results.is_empty() {
+        return .Some((s.song_results[0].clone(), "Sugerida"))
+    }
+    .None
+}
+
+fn ensure_fallback_queue(mut s: State) {
+    if s.queue.is_empty() {
+        if !s.library.recent.is_empty() {
+            s.queue = s.library.recent.clone()
+        } else if !s.library.liked.is_empty() {
+            s.queue = s.library.liked.clone()
+        } else if !s.song_results.is_empty() {
+            s.queue = s.song_results.clone()
+        }
+    }
+}
+
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Tick => {
@@ -371,9 +403,23 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.playing = !s.playing
                 s.player_status = if s.playing { "Reproduciendo" } else { "Pausado" }
                 s.pending_toggle_pause = true
+            } else if mini_display_track(s) is .Some((t, _)) {
+                ensure_fallback_queue(mut s)
+                if s.queue.is_empty() {
+                    s.queue.push(t.clone())
+                }
+                s.queue_index = 0
+                for i in 0..s.queue.len() {
+                    if s.queue[i].id == t.id {
+                        s.queue_index = i
+                        break
+                    }
+                }
+                start_track(mut s, move t)
             }
         }
         Msg.NextTrack => {
+            ensure_fallback_queue(mut s)
             if s.queue.len() > 0 {
                 let next_i = next_queue_index(mut s)
                 s.queue_index = next_i
@@ -382,6 +428,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.PrevTrack => {
+            ensure_fallback_queue(mut s)
             if s.queue.len() > 0 {
                 let prev_i = if s.queue_index == 0 { s.queue.len() - 1 } else { s.queue_index - 1 }
                 s.queue_index = prev_i
@@ -421,6 +468,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.CloseOverlay => {
             if s.show_shortcuts {
                 s.show_shortcuts = false
+            } else if s.mini_mode {
+                s.mini_mode = false
+                s.win_w = s.saved_w
+                s.win_h = s.saved_h
+                s.pending_win_resize = .Some((s.saved_w, s.saved_h))
             } else if s.fullscreen_player {
                 s.fullscreen_player = false
                 s.fs_show_lyrics = false
@@ -450,6 +502,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.WindowMaximize => {
             if s.mini_mode {
                 s.mini_mode = false
+                s.win_w = s.saved_w
+                s.win_h = s.saved_h
                 s.pending_win_resize = .Some((s.saved_w, s.saved_h))
             } else if s.native_win_controls {
                 s.os_maximized = !s.os_maximized
@@ -469,6 +523,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 if s.mini_mode {
                     s.mini_mode = false
+                    s.win_w = s.saved_w
+                    s.win_h = s.saved_h
                     s.pending_win_resize = .Some((s.saved_w, s.saved_h))
                 } else {
                     s.saved_w = if s.win_w >= 640.0 { s.win_w } else { 1280.0 }
@@ -477,6 +533,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.fs_show_lyrics = false
                     s.lyrics_off = .None
                     s.mini_mode = true
+                    s.win_w = 460.0
+                    s.win_h = 118.0
                     s.pending_win_resize = .Some((460.0, 118.0))
                 }
             }

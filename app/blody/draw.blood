@@ -20,7 +20,13 @@ fn font_caps() -> ui.Font { ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, exp
 fn font_mono() -> ui.Font { ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, tabular_digits: true } }
 
 fn animated_accent(s: State, covers: Covers, mut v: ui.View<Msg>) -> ThemeColor {
-    let target = if !s.fullscreen_player && !s.mini_mode {
+    let target = if s.mini_mode && s.now_playing.is_none() {
+        if mini_display_track(s) is .Some((mt, _)) {
+            if covers.get_color(mt.thumb_url) is .Some(c) { c } else { s.accent }
+        } else {
+            s.accent
+        }
+    } else if !s.fullscreen_player && !s.mini_mode {
         if s.page is .ArtistDetail { artist } {
             let prof_url = if s.artist_profile is .Some(p) { p.thumb_url } else { artist.thumb_url }
             if covers.get_color(prof_url) is .Some(c) {
@@ -109,6 +115,9 @@ fn draw_window_bar(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
 }
 
 fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: ui.View<Msg>) {
+    let mw = if s.win_w >= 320.0 && s.win_w <= 680.0 { s.win_w } else { 460.0 }
+    let mh = if s.win_h >= 100.0 && s.win_h <= 220.0 { s.win_h } else { 118.0 }
+
     let st_bg = v.style(ui.Style {
         gradient: .Some(ui.Gradient {
             from: accent.surface_tint(c_surface(), 0.24)
@@ -120,10 +129,23 @@ fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: 
         radius: 0.0
     })
     let st_top = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x070709, 0.85))
-        pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+        bg: .Some(ui.Color.from_rgb(0x070709, 0.90))
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 0.0
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
     })
-    let st_caps = v.style(ui.Style { color: .Some(c_muted()), font: font_caps() })
+    let st_expand = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        radius: 0.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    let st_dot = v.style(ui.Style { bg: .Some(accent.to_ui(1.0)), radius: 0.0 })
+    let st_caps = v.style(ui.Style { color: .Some(c_bone()), font: font_caps() })
+    let st_expand_lbl = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
     let st_fg = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
     let st_muted = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
     let st_icon_btn = v.style(ui.Style {
@@ -142,32 +164,38 @@ fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: 
     })
     let st_p_on = v.style(ui.Style { bg: .Some(accent.to_ui(1.0)), radius: 0.0 })
     let st_p_off = v.style(ui.Style { bg: .Some(c_track_bg()), radius: 0.0 })
-    let raw_ratio: f32 = if s.duration_ms > 0 {
+    let raw_ratio: f32 = if s.now_playing.is_some() && s.duration_ms > 0 {
         std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
     } else {
         0.0
     }
     let ratio = std.f32.clamp(v.spring("mn_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
-    let fill_w = ratio * std.f32.max(s.win_w, 200.0)
+    let fill_w = ratio * mw
 
-    v.col("mini_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_bg }) { mut v =>
+    v.col("mini_root", ui.Box { w: .Fixed { pt: mw }, h: .Fixed { pt: mh }, gap: 0.0, style: st_bg }) { mut v =>
         v.row("mn_top", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, style: st_top }) { mut v =>
-            v.text("mn_lbl", "BLODY MINI", st_caps)
+            v.row("mn_expand", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, style: st_expand }) { mut v =>
+                v.on_click(Msg.WindowMaximize)
+                v.rect("mn_dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: st_dot })
+                v.text("mn_lbl", "BLODY MINI", st_caps)
+                v.text("mn_exp_t", "•  ↗ Ampliar", st_expand_lbl)
+            }
             v.space()
             draw_window_controls(s, mut v, "mn")
         }
         v.row("mn_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
-            if s.now_playing is .Some(t) {
+            if mini_display_track(s) is .Some((t, hint)) {
                 draw_cover(mut v, covers, "mn_cov", t.thumb_url, 52.0)
                 v.col("mn_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     v.text("mn_t", t.title, st_fg)
-                    v.text("mn_a", t.artist, st_muted)
+                    let sub = if hint.is_empty() { t.artist.clone() } else { "${t.artist} • $hint" }
+                    v.text("mn_a", sub, st_muted)
                 }
             } else {
                 draw_cover(mut v, covers, "mn_cov_idle", "", 52.0)
                 v.col("mn_idle", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                    v.text("mn_it", "Sin reproducción", st_fg)
-                    v.text("mn_is", s.player_status, st_muted)
+                    v.text("mn_it", "Sin canciones aún", st_fg)
+                    v.text("mn_is", "Pulsa ↗ Ampliar para explorar", st_muted)
                 }
             }
             v.row("mn_ctrls", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>

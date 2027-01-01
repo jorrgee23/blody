@@ -474,6 +474,8 @@ fn player_worker(
 fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<str>) {
     if s.now_playing is .Some(np) {
         covers.queue_missing(np.thumb_url, req_ch)
+    } else if mini_display_track(s) is .Some((mt, _)) {
+        covers.queue_missing(mt.thumb_url, req_ch)
     }
     match s.page {
         Page.Explore => {
@@ -674,8 +676,11 @@ pub fn main() -> u8 {
                     let _ = WinCtrl.toggle_maximize()
                 }
                 if std.mem.take(mut state.pending_win_resize) is .Some((rw, rh)) {
+                    let rw_u = rw.to_u32()
+                    let rh_u = rh.to_u32()
                     let _ = runner.with_window(ui.app.MAIN) { mut w =>
-                        w.set_logical_size(rw.to_u32(), rh.to_u32())
+                        w.set_logical_size(rw_u, rh_u)
+                        let _ = w.post_event(2u32, 0u32, (rw_u * 16u32).to_i32(), (rh_u * 16u32).to_i32())
                     }
                     runner.invalidate(ui.app.MAIN)
                 }

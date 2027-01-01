@@ -40,3 +40,68 @@ test "library json roundtrip preserves playlists and likes" {
     assert(decoded.playlists[0].name == "Focus")
     assert(decoded.playlists[0].tracks.len() == 1)
 }
+
+test "mini_display_track prioritizes now_playing, queue, recent, and liked" {
+    let t_liked = SavedTrack { id: "lk1", title: "Liked", artist: "A", album: "", duration_sec: 100, thumb_url: "" }
+    let t_recent = SavedTrack { id: "rc1", title: "Recent", artist: "B", album: "", duration_sec: 120, thumb_url: "" }
+    let t_queue = SavedTrack { id: "q1", title: "Queued", artist: "C", album: "", duration_sec: 140, thumb_url: "" }
+    let t_now = SavedTrack { id: "nw1", title: "Now", artist: "D", album: "", duration_sec: 160, thumb_url: "" }
+
+    let s = State {}
+    assert(mini_display_track(s).is_none())
+
+    let _ = s.library.toggle_like(t_liked)
+    if mini_display_track(s) is .Some((t, hint)) {
+        assert(t.id == "lk1" && hint == "De tus Me gustas")
+    } else {
+        assert(false)
+    }
+
+    s.library.record_recent(t_recent)
+    if mini_display_track(s) is .Some((t, hint)) {
+        assert(t.id == "rc1" && hint == "Última escuchada")
+    } else {
+        assert(false)
+    }
+
+    s.queue = [t_queue.clone()]
+    s.queue_index = 0
+    if mini_display_track(s) is .Some((t, hint)) {
+        assert(t.id == "q1" && hint == "A continuación")
+    } else {
+        assert(false)
+    }
+
+    s.now_playing = .Some(t_now)
+    if mini_display_track(s) is .Some((t, hint)) {
+        assert(t.id == "nw1" && hint.is_empty())
+    } else {
+        assert(false)
+    }
+}
+
+test "TogglePlay starts fallback track and mini_mode toggles cleanly" {
+    let t_recent = SavedTrack { id: "rc1", title: "Last Song", artist: "Artist", album: "", duration_sec: 200, thumb_url: "" }
+    let s = State { win_w: 1280.0, win_h: 800.0 }
+    s.library.record_recent(t_recent)
+
+    on(mut s, Msg.WindowMinimize, mut ui.Cmds.new<Msg>())
+    assert(s.mini_mode)
+    assert(s.win_w == 460.0 && s.win_h == 118.0)
+    assert(s.saved_w == 1280.0 && s.saved_h == 800.0)
+
+    on(mut s, Msg.TogglePlay, mut ui.Cmds.new<Msg>())
+    assert(s.playing)
+    assert(s.now_playing is .Some(np) && np.id == "rc1")
+    assert(s.queue.len() == 1)
+
+    on(mut s, Msg.WindowMaximize, mut ui.Cmds.new<Msg>())
+    assert(!s.mini_mode)
+    assert(s.win_w == 1280.0 && s.win_h == 800.0)
+
+    on(mut s, Msg.WindowMinimize, mut ui.Cmds.new<Msg>())
+    assert(s.mini_mode)
+    on(mut s, Msg.CloseOverlay, mut ui.Cmds.new<Msg>())
+    assert(!s.mini_mode)
+    assert(s.win_w == 1280.0 && s.win_h == 800.0)
+}
