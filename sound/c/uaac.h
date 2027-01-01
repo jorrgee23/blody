@@ -82,15 +82,44 @@
  */
 #if (defined (_WIN32) && !defined (_WIN32_WCE)) || (defined (__WINS__) && defined (_SYMBIAN)) || (defined (WINCE_EMULATOR)) || (defined (_OPENWAVE_SIMULATOR))
 
+#if defined(_MSC_VER)
 #pragma warning( disable : 4035 )	/* complains about inline asm not returning a value */
+#endif
 
-static __inline int MULSHIFT32(int x, int y)	
+#if defined(__CW32__) || defined(__GNUC__) || defined(__clang__)
+typedef long long Word64;
+#else
+typedef __int64 Word64;
+#endif
+
+static __inline int MULSHIFT32(int x, int y)
 {
-    __asm {
-		mov		eax, x
-	    imul	y
-	    mov		eax, edx
-	    }
+    return (int)(((Word64)x * (Word64)y) >> 32);
+}
+
+// do y <<= n, clipping to range [-2^30, 2^30 - 1] (i.e. output has one guard bit)
+#define CLIP_2N_SHIFT(y, n) {                   \
+        int sign = (y) >> 31;                   \
+        if (sign != (y) >> (30 - (n)))  {       \
+            (y) = sign ^ (0x3fffffff);          \
+        } else {                                \
+            (y) = (y) << (n);                   \
+        }                                       \
+    }
+
+// Reverse byte order (16 bit)
+static __inline unsigned int REV16(unsigned int value)
+{
+	return (((value >> 8) & 0xffu) | ((value << 8) & 0xff00u));
+}
+
+// Reverse byte order (32 bit)
+static __inline unsigned int REV32(unsigned int n)
+{
+	return ((n >> 24) & 0xffu) |
+		((n << 8) & 0xff0000u) |
+		((n >> 8) & 0xff00u) |
+		((n << 24) & 0xff000000u);
 }
 
 static __inline short CLIPTOSHORT(int x)
@@ -134,12 +163,6 @@ static __inline int CLZ(int x)
 
 	return numZeros;
 }
-
-#ifdef __CW32__
-typedef long long Word64;
-#else
-typedef __int64 Word64;
-#endif
 
 typedef union _U64 {
 	Word64 w64;

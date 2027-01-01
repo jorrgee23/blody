@@ -35,15 +35,16 @@ Grab the latest portable build from **[GitHub Releases](https://github.com/jorrg
 
 ## Features
 
-- **Minimalist Straight-Edge Design** — Obsidian `#050505` / `#0D0D10` & Slate `#17171C` surfaces, warm bone `#D8D2C8` typography, crimson `#8A1C24` resting accent, and sharp `0px` geometry throughout.
-- **Dynamic Cover Color Theming** — Extracts the dominant color from the currently playing track's cover art (slightly desaturated and WCAG-clamped to `≥ 4.5:1` contrast against white text) for subtle header and player-bar gradients.
-- **Live Search-as-You-Type** — Rectangular search bar with debounced live queries (`WEB_REMIX` InnerTube) and crisp `480×480` square track cards.
-- **Direct Liked Songs & Custom Playlists** — Local persistent library stored at `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows), with zero login required.
+- **Borderless Straight-Edge Design** — Obsidian `#050505`, Void `#0D0D10`, Surface `#17171C`, and `#212128` hover/active separation with zero excess borders, sharp `0px` geometry, high-contrast Warm Bone (`#D8D2C8`) / Soft White (`#F5F5F7`) primary buttons, and crimson (`#8A1C24` / `#A8242E`) resting accents.
+- **Dynamic Cover Color Theming** — Extracts the dominant color from the currently playing track's cover art or artist photo (WCAG-clamped to `≥ 4.5:1` contrast against white text) for subtle header gradients and legible progress bar tinting.
+- **Live Search-as-You-Type & Deduplication** — Rectangular search bar with debounced live queries (`WEB_REMIX` InnerTube), deduplicated track results, and crisp `480×480` square track cards with play/pause cover badges.
+- **Compact Table Views & 2×2 Playlist Mosaics** — Spotify-style track tables in **Liked Songs**, **Playlists**, and **Albums** (`#`, thumbnail + title/artist, album, duration, `♥`), and 2×2 cover mosaics in **Playlists** stored locally at `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows) with zero login required.
 - **Artist Profiles & Album-Grouped Songs** — Searching an artist or any song by that artist highlights the matching Artist profile card; opening it shows the artist's portrait, all songs organized by album, and smoothly shifts the UI accent color to match the artist's profile photo.
 - **Global Top Albums** — Explore shows the most-listened albums globally right now in a 4-column grid; click any album to browse and play its full YouTube Music tracklist.
-- **Instant 0%–100% Seeking** — Uses YouTube Music HLS audio-only AAC-LC (`128 kbps`, `44.1 kHz`) decoded natively via embedded `uaac.h` over `miniaudio`, avoiding the 1 MB `HTTP 403` cap on direct unauthenticated streams.
-- **Continuous Player Bar & Vector Icons** — Single continuous progress and volume bars with crisp square thumbs, drag-and-click seeking, shuffle, repeat, mute, and custom centered canvas vector icons.
-- **Fullscreen Player & Real-Time Lyrics** — Click the currently playing song (or press `P`) to open a large centered player with side Previous/Next controls and OS fullscreen toggle; scroll down (or press `L`) to view synchronized real-time lyrics powered by [LRCLIB](https://lrclib.net/), starting at the current line, freely scrollable and click-to-seek.
+- **Settings & Real-Time 8-Band Equalizer** — Dedicated gear tab (`E` / `Ctrl + 5`) with lock-free stereo RBJ biquad filtering (`60 Hz – 16 kHz`), soft-clip protection, 6 quick presets (`Plano`, `Graves+`, `Voces`, `Electrónica`, `Rock`, `Noche`), circular **Graves / Medios / Agudos** rotary knobs, 8 straight-edge square frequency sliders, and persistence in `library.json`.
+- **Instant 0%–100% Seeking** — Uses YouTube Music HLS audio-only AAC-LC (`128–256 kbps`, skipping spatial `itag 293/294`) decoded natively via embedded `uaac.h` over `miniaudio`, avoiding the 1 MB `HTTP 403` cap on direct unauthenticated streams.
+- **Continuous Player Bar, Blody Mini & Vector Icons** — Prominent `Play/Pause` focal control, clean right-side Lyrics / Expand / Mute / Volume group, compact **Blody Mini** window with automatic fallback track selection and a flush `2px` clickable progress bar, and crisp custom canvas vector icons.
+- **Fullscreen Player & Real-Time Lyrics** — Click the currently playing song (or press `P`) to open a large centered player with side Previous/Next controls; scroll down (or press `L` / click the Lyrics button) to view synchronized real-time lyrics powered by [LRCLIB](https://lrclib.net/), starting at the current line, freely scrollable and click-to-seek.
 - **Smooth Spring Animations & Window Controls** — GPU-accelerated spring transitions for the fullscreen player, Hero ↔ Lyrics view, dynamic accent color crossfades, cover breathing scale, page entrances, and modals, plus minimalist Minimize / Maximize / Close controls (native Win32 minimize/maximize on Windows; compact Mini-Player toggle & fullscreen/maximize on Linux).
 
 ## Architecture
@@ -66,6 +67,7 @@ Grab the latest portable build from **[GitHub Releases](https://github.com/jorrg
 | `S` / `R` | Toggle Shuffle / Repeat |
 | `Ctrl + L` or `/` | Open Search |
 | `Ctrl + 1` / `2` / `3` / `4` | Search / Liked Songs / Explore / Playlists |
+| `E` or `Ctrl + 5` | Settings & 8-band Equalizer |
 | `P` | Toggle Fullscreen Player |
 | `L` | Toggle Real-Time Lyrics *(in Fullscreen Player)* |
 | `?` / `Esc` | Open / Close Shortcuts Overlay or Fullscreen Player |
@@ -112,9 +114,13 @@ blood run blody.probe.main -- "Daft Punk Instant Crush"
 - [x] Minimalist sharp-edge UI, official logo branding & dynamic cover color gradients
 - [x] Cover art loading, continuous progress/volume bars & vector icons
 - [x] Keyboard shortcuts & shortcuts overlay
+- [x] Synchronized LRCLIB lyrics & fullscreen Now Playing view
+- [x] Borderless UI redesign, track tables & 2×2 playlist mosaics
+- [x] 8-band real-time equalizer with rotary tone knobs & presets
+- [x] Automated Linux AppImage & Windows ZIP release workflow
 - [ ] On-disk cover art cache
-- [ ] 10-band equalizer (ported from Bloodify) & system media keys (MPRIS / SMTC)
-- [ ] Synchronized lyrics & audio visualizer
+- [ ] System media keys (MPRIS / SMTC)
+- [ ] Audio visualizer
 
 ## Palette
 
