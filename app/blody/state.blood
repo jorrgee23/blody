@@ -8,6 +8,30 @@ pub enum Page {
     Playlists
     Playlist { index: u64 }
     AlbumDetail { album: SavedAlbum }
+    ArtistDetail { artist: SavedArtist }
+}
+
+@derive(Eq)
+pub struct SavedArtist {
+    pub browse_id: str
+    pub name: str
+    pub subtitle: str
+    pub thumb_url: str
+}
+
+pub fn SavedArtist.from_yt(a: ytmusic.Artist) -> SavedArtist {
+    SavedArtist {
+        browse_id: a.browse_id.clone()
+        name: a.name.clone()
+        subtitle: a.subtitle.clone()
+        thumb_url: a.thumb_url.clone()
+    }
+}
+
+pub struct ArtistAlbumGroup {
+    pub album: SavedAlbum
+    pub tracks: Vec<SavedTrack> = []
+    pub loaded: bool = false
 }
 
 @derive(Eq)
@@ -37,6 +61,10 @@ pub enum Msg {
     GoPlaylists
     OpenPlaylist { index: u64 }
     OpenAlbum { album: SavedAlbum }
+    OpenArtist { artist: SavedArtist }
+    OpenArtistByName { name: str }
+    PlayAllArtist
+    PlayTrackWithQueue { track: SavedTrack, queue: Vec<SavedTrack> }
     SetQuery { text: str }
     SubmitSearch
     QuickSearch { query: str }
@@ -73,10 +101,12 @@ pub enum Msg {
     SetNewPlaylistName { text: str }
     CreatePlaylist
     AddCurrentToPlaylist { index: u64 }
-    SearchSongsDone { seq: u64, tracks: Vec<SavedTrack> }
+    SearchSongsDone { seq: u64, tracks: Vec<SavedTrack>, artist: Option<SavedArtist> }
     SearchFailed { detail: str }
     ExploreLoaded { albums: Vec<SavedAlbum> }
     AlbumTracksLoaded { browse_id: str, tracks: Vec<SavedTrack> }
+    ArtistProfileLoaded { browse_id: str, artist: SavedArtist, top_tracks: Vec<SavedTrack>, albums: Vec<SavedAlbum> }
+    ArtistAlbumTracksLoaded { artist_id: str, album_index: u64, tracks: Vec<SavedTrack> }
     SetAccent { color: ThemeColor }
     PlayerUpdate { playing: bool, status: str }
     ProgressUpdate { elapsed_ms: u64, duration_ms: u64 }
@@ -95,10 +125,15 @@ pub struct State {
     pub last_searched_query: str = ""
     pub search_seq: u64 = 0
     pub song_results: Vec<SavedTrack> = []
+    pub search_artist: Option<SavedArtist> = .None
     pub explore_albums: Vec<SavedAlbum> = []
     pub explore_loading: bool = true
     pub album_tracks: Vec<SavedTrack> = []
     pub album_loading: bool = false
+    pub artist_profile: Option<SavedArtist> = .None
+    pub artist_albums: Vec<ArtistAlbumGroup> = []
+    pub artist_top_tracks: Vec<SavedTrack> = []
+    pub artist_loading: bool = false
     pub library: Library = Library {}
     pub new_playlist_name: str = ""
     pub queue: Vec<SavedTrack> = []
@@ -136,6 +171,8 @@ pub struct State {
     // Outgoing commands for worker threads (drained by main loop)
     pub pending_search: Option<(u64, str)> = .None
     pub pending_album_load: Option<SavedAlbum> = .None
+    pub pending_artist_load: Option<SavedArtist> = .None
+    pub pending_artist_lookup: Option<str> = .None
     pub pending_play: Option<SavedTrack> = .None
     pub pending_lyrics: Option<SavedTrack> = .None
     pub pending_toggle_pause: bool = false
@@ -206,6 +243,7 @@ fn trigger_search(mut s: State, query: str) {
         s.search_error = ""
         s.last_searched_query = ""
         s.song_results = []
+        s.search_artist = .None
         return
     }
     s.search_seq += 1
@@ -239,6 +277,49 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pending_album_load = .Some(album.clone())
             s.page = .AlbumDetail { album: move album }
         }
+        Msg.OpenArtist { artist } => {
+            s.artist_profile = .Some(artist.clone())
+            s.artist_albums = []
+            s.artist_top_tracks = []
+            s.artist_loading = true
+            s.pending_artist_load = .Some(artist.clone())
+            s.page = .ArtistDetail { artist: move artist }
+        }
+        Msg.OpenArtistByName { name } => {
+            let trimmed = name.trim()
+            if !trimmed.is_empty() {
+                s.pending_artist_lookup = .Some(trimmed)
+            }
+        }
+        Msg.PlayAllArtist => {
+            let all: Vec<SavedTrack> = []
+            for i in 0..s.artist_albums.len() {
+                let grp = s.artist_albums[i]
+                for j in 0..grp.tracks.len() {
+                    all.push(grp.tracks[j].clone())
+                }
+            }
+            if all.is_empty() {
+                all = s.artist_top_tracks.clone()
+            }
+            if !all.is_empty() {
+                let first = all[0].clone()
+                s.queue = move all
+                s.queue_index = 0
+                start_track(mut s, move first)
+            }
+        }
+        Msg.PlayTrackWithQueue { track, queue } => {
+            s.queue = move queue
+            s.queue_index = 0
+            for i in 0..s.queue.len() {
+                if s.queue[i].id == track.id {
+                    s.queue_index = i
+                    break
+                }
+            }
+            start_track(mut s, move track)
+        }
         Msg.SetQuery { text } => {
             s.query = move text
             let trimmed = s.query.trim()
@@ -248,6 +329,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.search_error = ""
                 s.last_searched_query = ""
                 s.song_results = []
+                s.search_artist = .None
             } else {
                 s.query_dirty = true
                 s.last_query_tick = s.tick_count
@@ -510,11 +592,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.library_dirty = true
             }
         }
-        Msg.SearchSongsDone { seq, tracks } => {
+        Msg.SearchSongsDone { seq, tracks, artist } => {
             if seq >= s.search_seq {
                 s.searching = false
                 s.search_error = ""
                 s.song_results = move tracks
+                s.search_artist = move artist
             }
         }
         Msg.SearchFailed { detail } => {
@@ -530,6 +613,33 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if album.browse_id == browse_id {
                     s.album_loading = false
                     s.album_tracks = move tracks
+                }
+            }
+        }
+        Msg.ArtistProfileLoaded { browse_id, artist, top_tracks, albums } => {
+            if s.page is .ArtistDetail { artist: cur } {
+                if cur.browse_id == browse_id || cur.browse_id.is_empty() {
+                    s.artist_profile = .Some(artist.clone())
+                    s.page = .ArtistDetail { artist: move artist }
+                    s.artist_top_tracks = move top_tracks
+                    let groups: Vec<ArtistAlbumGroup> = []
+                    for i in 0..albums.len() {
+                        groups.push(ArtistAlbumGroup {
+                            album: albums[i].clone()
+                            tracks: []
+                            loaded: false
+                        })
+                    }
+                    s.artist_albums = move groups
+                    s.artist_loading = false
+                }
+            }
+        }
+        Msg.ArtistAlbumTracksLoaded { artist_id, album_index, tracks } => {
+            if s.page is .ArtistDetail { artist: cur } {
+                if cur.browse_id == artist_id && album_index < s.artist_albums.len() {
+                    s.artist_albums[album_index].tracks = move tracks
+                    s.artist_albums[album_index].loaded = true
                 }
             }
         }

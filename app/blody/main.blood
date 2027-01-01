@@ -7,6 +7,12 @@ enum SearchJob {
     Quit
 }
 
+enum ArtistJob {
+    Load { artist: SavedArtist }
+    LookupName { name: str }
+    Quit
+}
+
 enum LyricsJob {
     Fetch { track: SavedTrack }
     Quit
@@ -61,7 +67,11 @@ fn search_worker(
                         for i in 0..raw_tracks.len() {
                             out.push(SavedTrack.from_yt(raw_tracks[i]))
                         }
-                        let _ = events.try_send(Msg.SearchSongsDone { seq, tracks: move out })
+                        let matched_art: Option<SavedArtist> = match ytmusic.find_matching_artist(query, raw_tracks, locale) {
+                            .Some(a) => .Some(SavedArtist.from_yt(a))
+                            .None => .None
+                        }
+                        let _ = events.try_send(Msg.SearchSongsDone { seq, tracks: move out, artist: move matched_art })
                     }
                     .Err(e) => {
                         let _ = events.try_send(Msg.SearchFailed { detail: e.describe() })
@@ -89,6 +99,99 @@ fn search_worker(
                     }
                 }
                 let _ = events.try_send(Msg.AlbumTracksLoaded { browse_id: album.browse_id, tracks: move out })
+            }
+        }
+    }
+}
+
+fn artist_worker(
+    locale: ytmusic.Locale,
+    jobs: std.sync.Channel<ArtistJob>,
+    events: std.sync.Channel<Msg>,
+) needs { http.Client } {
+    let carried: Option<ArtistJob> = .None
+    loop {
+        let job = if std.mem.take(mut carried) is .Some(cj) {
+            move cj
+        } else {
+            jobs.recv() catch { _ => break }
+        }
+        // Coalesce any queued newer jobs
+        while jobs.try_recv() is .Ok(newer) {
+            match move newer {
+                ArtistJob.Quit => return
+                other => job = move other
+            }
+        }
+        match move job {
+            ArtistJob.Quit => break
+            ArtistJob.LookupName { name } => {
+                if (try { ytmusic.search_artists(name, locale)? }) is .Ok(arts) {
+                    if !arts.is_empty() {
+                        let _ = events.try_send(Msg.OpenArtist { artist: SavedArtist.from_yt(arts[0]) })
+                    }
+                }
+            }
+            ArtistJob.Load { artist } => {
+                let yt_a = ytmusic.Artist {
+                    browse_id: artist.browse_id.clone()
+                    name: artist.name.clone()
+                    subtitle: artist.subtitle.clone()
+                    thumb_url: artist.thumb_url.clone()
+                }
+                let prof_res = try { ytmusic.get_artist_profile(yt_a, locale)? }
+                let (saved_art, top_out, alb_out) = match move prof_res {
+                    .Ok(prof) => {
+                        let sa = SavedArtist.from_yt(prof.artist)
+                        let tt: Vec<SavedTrack> = []
+                        for i in 0..prof.top_tracks.len() {
+                            tt.push(SavedTrack.from_yt(prof.top_tracks[i]))
+                        }
+                        let aa: Vec<SavedAlbum> = []
+                        for i in 0..prof.albums.len() {
+                            aa.push(SavedAlbum.from_yt(prof.albums[i]))
+                        }
+                        (move sa, move tt, move aa)
+                    }
+                    .Err(_) => {
+                        let empty_t: Vec<SavedTrack> = []
+                        let empty_a: Vec<SavedAlbum> = []
+                        (artist.clone(), move empty_t, move empty_a)
+                    }
+                }
+                let cur_id = saved_art.browse_id.clone()
+                let _ = events.try_send(Msg.ArtistProfileLoaded {
+                    browse_id: cur_id.clone()
+                    artist: saved_art.clone()
+                    top_tracks: move top_out
+                    albums: alb_out.clone()
+                })
+
+                let max_albs = if alb_out.len() < 10 { alb_out.len() } else { 10 }
+                for i in 0..max_albs {
+                    if jobs.try_recv() is .Ok(next_job) {
+                        if next_job is .Quit {
+                            return
+                        }
+                        carried = .Some(move next_job)
+                        break
+                    }
+                    let alb = alb_out[i]
+                    let tr_res = try {
+                        ytmusic.get_album_tracks(alb.browse_id, alb.title, alb.artist, alb.thumb_url, locale)?
+                    }
+                    let out_tracks: Vec<SavedTrack> = []
+                    if move tr_res is .Ok(raw_ts) {
+                        for j in 0..raw_ts.len() {
+                            out_tracks.push(SavedTrack.from_yt(raw_ts[j]))
+                        }
+                    }
+                    let _ = events.try_send(Msg.ArtistAlbumTracksLoaded {
+                        artist_id: cur_id.clone()
+                        album_index: i
+                        tracks: move out_tracks
+                    })
+                }
             }
         }
     }
@@ -384,7 +487,22 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
                 covers.queue_missing(s.album_tracks[i].thumb_url, req_ch)
             }
         }
+        Page.ArtistDetail { artist } => {
+            covers.queue_missing(artist.thumb_url, req_ch)
+            if s.artist_profile is .Some(p) {
+                covers.queue_missing(p.thumb_url, req_ch)
+            }
+            for i in 0..s.artist_albums.len() {
+                covers.queue_missing(s.artist_albums[i].album.thumb_url, req_ch)
+            }
+            for i in 0..s.artist_top_tracks.len() {
+                covers.queue_missing(s.artist_top_tracks[i].thumb_url, req_ch)
+            }
+        }
         Page.Search => {
+            if s.search_artist is .Some(sa) {
+                covers.queue_missing(sa.thumb_url, req_ch)
+            }
             for i in 0..s.song_results.len() {
                 covers.queue_missing(s.song_results[i].thumb_url, req_ch)
             }
@@ -439,6 +557,8 @@ pub fn main() -> u8 {
     } {
         let search_ch: std.sync.Channel<SearchJob> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move search_ch)
+        let artist_ch: std.sync.Channel<ArtistJob> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move artist_ch)
         let lyrics_ch: std.sync.Channel<LyricsJob> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move lyrics_ch)
         let player_ch: std.sync.Channel<PlayerCmd> = std.sync.Channel.unbounded()
@@ -464,6 +584,7 @@ pub fn main() -> u8 {
 
         scope {
             let t_search = fork { search_worker(locale, search_ch, ui_events) }
+            let t_artist = fork { artist_worker(locale, artist_ch, ui_events) }
             let t_lyrics = fork { lyrics_worker(lyrics_ch, ui_events) }
             let t_player = fork { player_worker(player_ch, ui_events) }
             let t_covers = fork { cover_worker(cover_reqs, cover_ready) }
@@ -519,6 +640,12 @@ pub fn main() -> u8 {
                 if std.mem.take(mut state.pending_album_load) is .Some(album) {
                     let _ = search_ch.try_send(SearchJob.AlbumTracks { album: move album })
                 }
+                if std.mem.take(mut state.pending_artist_load) is .Some(artist) {
+                    let _ = artist_ch.try_send(ArtistJob.Load { artist: move artist })
+                }
+                if std.mem.take(mut state.pending_artist_lookup) is .Some(name) {
+                    let _ = artist_ch.try_send(ArtistJob.LookupName { name: move name })
+                }
                 if std.mem.take(mut state.pending_play) is .Some(track) {
                     if covers.get_color(track.thumb_url) is .Some(col) {
                         state.accent = col
@@ -571,10 +698,12 @@ pub fn main() -> u8 {
             }
 
             let _ = search_ch.try_send(SearchJob.Quit)
+            let _ = artist_ch.try_send(ArtistJob.Quit)
             let _ = lyrics_ch.try_send(LyricsJob.Quit)
             let _ = player_ch.try_send(PlayerCmd.Quit)
             let _ = cover_reqs.try_send("")
             let _ = t_search.join()
+            let _ = t_artist.join()
             let _ = t_lyrics.join()
             let _ = t_player.join()
             let _ = t_covers.join()

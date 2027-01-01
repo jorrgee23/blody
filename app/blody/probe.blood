@@ -8,6 +8,49 @@ pub fn main() -> u8 {
         sound.AudioSys
     } {
         let args = std.os.args()
+        if args.len() > 0 && args[0] == "--artist" {
+            let query = if args.len() > 1 { args[1].clone() } else { "Daft Punk" }
+            let _ = std.sys.Stdio.write_out("Searching artist/song for: $query\n") catch { _ => () }
+            let songs = ytmusic.search_songs(query) catch {
+                e => {
+                    let _ = std.sys.Stdio.write_out("Search songs failed: ${e.describe()}\n") catch { _ => () }
+                    return 1
+                }
+            }
+            let .Some(matched) = ytmusic.find_matching_artist(query, songs) else {
+                let _ = std.sys.Stdio.write_out("No matching artist found\n") catch { _ => () }
+                return 2
+            }
+            let _ = std.sys.Stdio.write_out("Matched artist: [${matched.browse_id}] ${matched.name} — ${matched.subtitle}\n  avatar: ${matched.thumb_url}\n") catch { _ => () }
+            let prof = ytmusic.get_artist_profile(matched) catch {
+                e => {
+                    let _ = std.sys.Stdio.write_out("get_artist_profile failed: ${e.describe()}\n") catch { _ => () }
+                    return 3
+                }
+            }
+            let _ = std.sys.Stdio.write_out("Profile loaded: ${prof.artist.name} | albums=${prof.albums.len()} | top_tracks=${prof.top_tracks.len()}\n") catch { _ => () }
+            let lim = if prof.albums.len() < 5 { prof.albums.len() } else { 5 }
+            for i in 0..lim {
+                let a = prof.albums[i]
+                let _ = std.sys.Stdio.write_out("  Album ${i + 1}: [${a.browse_id}] ${a.title} (${a.year})\n") catch { _ => () }
+            }
+            if prof.albums.len() > 0 {
+                let a0 = prof.albums[0]
+                let tracks = ytmusic.get_album_tracks(a0.browse_id, a0.title, a0.artist, a0.thumb_url) catch {
+                    e => {
+                        let _ = std.sys.Stdio.write_out("Album tracks failed: ${e.describe()}\n") catch { _ => () }
+                        return 4
+                    }
+                }
+                let _ = std.sys.Stdio.write_out("Album #1 '${a0.title}' has ${tracks.len()} tracks:\n") catch { _ => () }
+                let tlim = if tracks.len() < 3 { tracks.len() } else { 3 }
+                for j in 0..tlim {
+                    let t = tracks[j]
+                    let _ = std.sys.Stdio.write_out("  ${j + 1}. ${t.title} (${t.duration_sec}s)\n") catch { _ => () }
+                }
+            }
+            return 0
+        }
         if args.len() > 0 && args[0] == "--lyrics" {
             let title = if args.len() > 1 { args[1].clone() } else { "Instant Crush" }
             let artist = if args.len() > 2 { args[2].clone() } else { "Daft Punk" }

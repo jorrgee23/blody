@@ -19,10 +19,32 @@ fn font_small() -> ui.Font { ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, exp
 fn font_caps() -> ui.Font { ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, explicit_face: true } }
 fn font_mono() -> ui.Font { ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, tabular_digits: true } }
 
-fn animated_accent(s: State, mut v: ui.View<Msg>) -> ThemeColor {
-    let rf = std.f32.clamp(v.spring("acc_r", s.accent.r.to_f32(), motion.SETTLE), 0.0, 255.0)
-    let gf = std.f32.clamp(v.spring("acc_g", s.accent.g.to_f32(), motion.SETTLE), 0.0, 255.0)
-    let bf = std.f32.clamp(v.spring("acc_b", s.accent.b.to_f32(), motion.SETTLE), 0.0, 255.0)
+fn animated_accent(s: State, covers: Covers, mut v: ui.View<Msg>) -> ThemeColor {
+    let target = if !s.fullscreen_player && !s.mini_mode {
+        if s.page is .ArtistDetail { artist } {
+            let prof_url = if s.artist_profile is .Some(p) { p.thumb_url } else { artist.thumb_url }
+            if covers.get_color(prof_url) is .Some(c) {
+                c
+            } else if covers.get_color(artist.thumb_url) is .Some(c) {
+                c
+            } else {
+                s.accent
+            }
+        } else if s.page == .Search && s.now_playing.is_none() {
+            if s.search_artist is .Some(sa) {
+                if covers.get_color(sa.thumb_url) is .Some(c) { c } else { s.accent }
+            } else {
+                s.accent
+            }
+        } else {
+            s.accent
+        }
+    } else {
+        s.accent
+    }
+    let rf = std.f32.clamp(v.spring("acc_r", target.r.to_f32(), motion.SETTLE), 0.0, 255.0)
+    let gf = std.f32.clamp(v.spring("acc_g", target.g.to_f32(), motion.SETTLE), 0.0, 255.0)
+    let bf = std.f32.clamp(v.spring("acc_b", target.b.to_f32(), motion.SETTLE), 0.0, 255.0)
     ThemeColor {
         r: (rf + 0.5).to_u8()
         g: (gf + 0.5).to_u8()
@@ -514,6 +536,9 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                             v.text("sr_count", "${s.song_results.len()} resultados para \"${s.last_searched_query}\"", st_muted)
                         }
                     }
+                    if s.search_artist is .Some(art) {
+                        draw_search_artist_card(s, art, covers, accent, mut v)
+                    }
                     if s.song_results.is_empty() && !s.searching {
                         v.col("sr_empty", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
                             v.text("sr_empty_t", "Escribe arriba y el feed se actualizará letra por letra.", st_muted)
@@ -570,6 +595,9 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                                 v.text("ad_s", sub, st_muted)
                                 v.row("ad_btns", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
                                     v.button_box("ad_back", "← Volver a Explorar", .Hug, .Hug, btn_style(mut v, false, accent), Msg.GoExplore)
+                                    if !album.artist.is_empty() {
+                                        v.button_box("ad_artist", "Ver artista →", .Hug, .Hug, btn_style(mut v, true, accent), Msg.OpenArtistByName { name: album.artist.clone() })
+                                    }
                                 }
                             }
                         }
@@ -585,6 +613,11 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                     } else {
                         draw_track_grid(s, accent, covers, mut v, "ad", s.album_tracks)
                     }
+                }
+            }
+            Page.ArtistDetail { artist } => {
+                v.col("pg_artist_${artist.browse_id}", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_page }) { mut v =>
+                    draw_artist_page(s, artist, accent, covers, mut v)
                 }
             }
             Page.Playlists => {
@@ -1008,7 +1041,7 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
         v.key(ui.KeyIn.Char { ch: 63 }, none, Msg.ToggleShortcuts)
     }
 
-    let accent = animated_accent(s, mut v)
+    let accent = animated_accent(s, covers, mut v)
     if s.mini_mode {
         draw_mini_player_window(s, covers, accent, mut v)
         return

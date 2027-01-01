@@ -1,0 +1,55 @@
+namespace ytmusic
+
+test "upgrade_avatar_url upgrades googleusercontent to 480x480 portrait crop" {
+    let u = "https://lh3.googleusercontent.com/abc=w1080-h450-p-l90-rj"
+    assert(upgrade_avatar_url(u) == "https://lh3.googleusercontent.com/abc=w480-h480-p-l90-rj")
+}
+
+test "parse_search_artists extracts UC browseId, name, subtitle, and upgraded avatar" {
+    let sample = """
+        {"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"UCRr1xG_2WIDs18a6cIiCxeA"}},"thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/art=w120-h120-p-l90-rj"}]}}},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Daft Punk"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artista"},{"text":" • "},{"text":"72 M usuarios mensuales"}]}}}]}}]}}]}}}}]}}}
+        """
+    let arts = parse_search_artists(std.bytes.of_str(sample))?
+    assert(arts.len() == 1)
+    assert(arts[0].browse_id == "UCRr1xG_2WIDs18a6cIiCxeA")
+    assert(arts[0].name == "Daft Punk")
+    assert(arts[0].subtitle == "72 M usuarios mensuales")
+    assert(arts[0].thumb_url == "https://lh3.googleusercontent.com/art=w480-h480-p-l90-rj")
+}
+
+test "parse_artist_profile extracts header, top tracks, and deduplicated MPREb albums" {
+    let sample = """
+        {
+            "header":{"musicImmersiveHeaderRenderer":{
+                "title":{"runs":[{"text":"Daft Punk"}]},
+                "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/dp=w1080-h450-p-l90-rj"}]}}},
+                "subscriptionButton":{"subscribeButtonRenderer":{"subscriberCountText":{"runs":[{"text":"7,25 M"}]}}}
+            }},
+            "contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+                {"musicShelfRenderer":{"contents":[
+                    {"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"vid1"},"flexColumns":[
+                        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Instant Crush"}]}}},
+                        {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"5:37"}]}}}
+                    ]}}
+                ]}},
+                {"musicCarouselShelfRenderer":{"contents":[
+                    {"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_RAM"}},"title":{"runs":[{"text":"Random Access Memories"}]},"subtitle":{"runs":[{"text":"2013"}]},"thumbnailRenderer":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/ram=w226-h226-l90-rj"}]}}}}},
+                    {"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_RAM"}},"title":{"runs":[{"text":"Random Access Memories"}]},"subtitle":{"runs":[{"text":"2013"}]}}},
+                    {"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPlaylistIgnore"}},"title":{"runs":[{"text":"Presenting Daft Punk"}]},"subtitle":{"runs":[{"text":"Lista"}]}}},
+                    {"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"UCRelatedArtist"}},"title":{"runs":[{"text":"Justice"}]},"subtitle":{"runs":[{"text":"Artist"}]}}}
+                ]}}
+            ]}}}}]}}
+        }
+        """
+    let prof = parse_artist_profile("UCRr1xG_2WIDs18a6cIiCxeA", std.bytes.of_str(sample))
+    assert(prof.artist.name == "Daft Punk")
+    assert(prof.artist.thumb_url == "https://lh3.googleusercontent.com/dp=w480-h480-p-l90-rj")
+    assert(prof.artist.subtitle == "7,25 M suscriptores")
+    assert(prof.top_tracks.len() == 1)
+    assert(prof.top_tracks[0].title == "Instant Crush")
+    assert(prof.albums.len() == 1)
+    assert(prof.albums[0].browse_id == "MPREb_RAM")
+    assert(prof.albums[0].title == "Random Access Memories")
+    assert(prof.albums[0].artist == "Daft Punk")
+    assert(prof.albums[0].year == "2013")
+}
