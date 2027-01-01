@@ -106,3 +106,33 @@ test "parse_apple_top_albums parses global chart, upgrades art, and filters slee
     assert(albums[1].title == "DeBÍ TiRAR MáS FOToS")
     assert(albums[1].year == "2025")
 }
+
+test "parse_hls_master_audio_url skips spatial itag 293/294 and picks AAC-LC 235/234" {
+    let manifest_235 = """
+        #EXTM3U
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/233/index.m3u8",TYPE=AUDIO,GROUP-ID="233",DEFAULT=YES,AUTOSELECT=YES
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/234/index.m3u8",TYPE=AUDIO,GROUP-ID="234",DEFAULT=YES,AUTOSELECT=YES
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/235/index.m3u8",TYPE=AUDIO,GROUP-ID="235",DEFAULT=YES,AUTOSELECT=YES
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/293/index.m3u8",TYPE=AUDIO,GROUP-ID="293",DEFAULT=YES,AUTOSELECT=YES
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/294/index.m3u8",TYPE=AUDIO,GROUP-ID="294",DEFAULT=YES,AUTOSELECT=YES
+        """
+    let c1 = parse_hls_master_audio_choice(manifest_235)
+    assert(c1.is_some())
+    if c1 is .Some((u, br)) {
+        assert(u.contains("/itag/235/"))
+        assert(br == 256000)
+    }
+
+    let manifest_234 = """
+        #EXTM3U
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/233/index.m3u8",TYPE=AUDIO,GROUP-ID="233",DEFAULT=YES
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/234/index.m3u8",TYPE=AUDIO,GROUP-ID="234",DEFAULT=YES
+        #EXT-X-MEDIA:URI="https://manifest.googlevideo.com/id/x/itag/294/index.m3u8",TYPE=AUDIO,GROUP-ID="294",DEFAULT=YES
+        """
+    let c2 = parse_hls_master_audio_choice(manifest_234)
+    assert(c2.is_some())
+    if c2 is .Some((u, br)) {
+        assert(u.contains("/itag/234/"))
+        assert(br == 128000)
+    }
+}

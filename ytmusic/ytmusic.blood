@@ -388,25 +388,106 @@ pub fn fetch_url(url: str, user_agent: str) -> Vec<u8> needs { http.Client } fai
     resp.bytes().to_vec()
 }
 
-/// Extracts the highest-quality audio-only media playlist URI from a YouTube HLS master manifest.
-pub fn parse_hls_master_audio_url(m3u8: str) -> Option<str> {
+fn extract_hls_itag(line: str, uri: str) -> u64 {
+    if (try { uri.find("/itag/")? }) is .Ok(pos) {
+        let rest = uri[pos + 6..uri.len()].clone()
+        let num_s = rest.split("/")[0].trim()
+        let v = std.num.parse_u64(num_s) catch { _ => 0 }
+        if v > 0 {
+            return v
+        }
+    }
+    if (try { line.find("GROUP-ID=\"")? }) is .Ok(pos) {
+        let rest = line[pos + 10..line.len()].clone()
+        let num_s = rest.split("\"")[0].trim()
+        let v = std.num.parse_u64(num_s) catch { _ => 0 }
+        if v > 0 {
+            return v
+        }
+    }
+    0
+}
+
+fn is_rejected_hls_audio(line: str, itag: u64) -> bool {
+    if itag == 293
+        || itag == 294
+        || itag == 256
+        || itag == 258
+        || itag == 327
+        || itag == 328
+        || itag == 380
+        || itag == 249
+        || itag == 250
+        || itag == 251
+        || itag == 774
+    {
+        return true
+    }
+    let low = std.text.ascii_lower_str(line)
+    low.contains("channels=\"6\"")
+        || low.contains("ec-3")
+        || low.contains("ac-3")
+        || low.contains("iamf")
+        || low.contains("opus")
+}
+
+fn score_hls_audio(line: str, itag: u64) -> (u64, u64) {
+    let (base, bitrate): (u64, u64) = match itag {
+        235 => (300, 256000)
+        141 => (280, 256000)
+        234 => (200, 128000)
+        140 => (190, 128000)
+        233 => (100, 48000)
+        139 => (90, 48000)
+        _ => (10, 128000)
+    }
+    let bonus: u64 = if line.contains("DEFAULT=YES") { 20 } else { 0 }
+    (base + bonus, bitrate)
+}
+
+/// Extracts the best ADTS AAC-LC stereo audio playlist `(uri, bitrate)` from a YouTube HLS
+/// master manifest, strictly rejecting non-ADTS spatial/surround/Opus tracks (e.g. itag 293/294).
+pub fn parse_hls_master_audio_choice(m3u8: str) -> Option<(str, u64)> {
     let lines = m3u8.lines()
-    let best: Option<str> = .None
+    let best: Option<(str, u64)> = .None
+    let best_score: u64 = 0
     for i in 0..lines.len() {
         let line = lines[i].trim()
-        if line.starts_with("#EXT-X-MEDIA:") {
-            if line.contains("URI=\"") {
-                let start_idx = (line.find("URI=\"") catch { _ => continue }) + 5
-                let rest = line[start_idx..line.len()].clone()
-                let end_idx = rest.find("\"") catch { _ => continue }
-                let uri = rest[0..end_idx].clone()
-                if uri.starts_with("http") {
-                    best = .Some(uri)
-                }
-            }
+        if !line.starts_with("#EXT-X-MEDIA:") {
+            continue
+        }
+        if line.contains("TYPE=") && !line.contains("TYPE=AUDIO") {
+            continue
+        }
+        if !line.contains("URI=\"") {
+            continue
+        }
+        let start_idx = (line.find("URI=\"") catch { _ => continue }) + 5
+        let rest = line[start_idx..line.len()].clone()
+        let end_idx = rest.find("\"") catch { _ => continue }
+        let uri = rest[0..end_idx].clone()
+        if !uri.starts_with("http") {
+            continue
+        }
+        let itag = extract_hls_itag(line, uri)
+        if is_rejected_hls_audio(line, itag) {
+            continue
+        }
+        let (score, bitrate) = score_hls_audio(line, itag)
+        if best.is_none() || score >= best_score {
+            best_score = score
+            best = .Some((uri, bitrate))
         }
     }
     best
+}
+
+/// Extracts the highest-quality ADTS AAC-LC audio-only media playlist URI from a YouTube HLS master manifest.
+pub fn parse_hls_master_audio_url(m3u8: str) -> Option<str> {
+    match parse_hls_master_audio_choice(m3u8) {
+        .Some((uri, _)) => .Some(uri)
+        .None => .None
+    }
 }
 
 fn parse_extinf_ms(line: str) -> u64 {
@@ -495,7 +576,7 @@ pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Err
     let master_txt = std.text.from_utf8_slice(master_bytes) catch {
         _ => fail Error.Json { detail: "invalid HLS master UTF-8" }
     }
-    let .Some(audio_url) = parse_hls_master_audio_url(master_txt) else {
+    let .Some((audio_url, bitrate)) = parse_hls_master_audio_choice(master_txt) else {
         fail Error.NoAudioStream
     }
     let media_bytes = fetch_url(audio_url, UA_VISION)?
@@ -513,7 +594,7 @@ pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Err
         segments: move segments
         total_ms: total_ms
         user_agent: UA_VISION.clone()
-        bitrate: 128000
+        bitrate: bitrate
     }
 }
 
