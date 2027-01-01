@@ -31,6 +31,7 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 - **Instant 0%–100% Seeking** — Uses YouTube Music HLS audio-only AAC-LC (`128 kbps`, `44.1 kHz`) decoded natively via embedded `uaac.h` over `miniaudio`, avoiding the 1 MB `HTTP 403` cap on direct unauthenticated streams.
 - **Continuous Player Bar & Vector Icons** — Single continuous progress and volume bars with crisp square thumbs, drag-and-click seeking, shuffle, repeat, mute, and custom centered canvas vector icons.
 - **Fullscreen Player & Real-Time Lyrics** — Click the currently playing song (or press `P`) to open a large centered player with side Previous/Next controls and OS fullscreen toggle; scroll down (or press `L`) to view synchronized real-time lyrics powered by [LRCLIB](https://lrclib.net/), starting at the current line, freely scrollable and click-to-seek.
+- **Smooth Spring Animations & Window Controls** — GPU-accelerated spring transitions for the fullscreen player, Hero ↔ Lyrics view, dynamic accent color crossfades, cover breathing scale, page entrances, and modals, plus minimalist Minimize / Maximize / Close controls (native Win32 minimize/maximize on Windows; compact Mini-Player toggle & fullscreen/maximize on Linux).
 
 ## Architecture
 

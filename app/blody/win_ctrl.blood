@@ -1,0 +1,7 @@
+namespace blody
+
+pub shareable extern service WinCtrl {
+    fn has_native() -> u64 = "blody_win_has_native"
+    fn minimize() -> u64 = "blody_win_minimize"
+    fn toggle_maximize() -> u64 = "blody_win_toggle_maximize"
+}

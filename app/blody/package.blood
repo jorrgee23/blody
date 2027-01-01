@@ -20,4 +20,14 @@ Package {
         Dep { name: "motion", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
+    ffi: Ffi {
+        symbols: ["blody_win_*"]
+        common: Link {
+            c_sources: ["c/blody_window.c"]
+            c_flags: ["-std=c17", "-O2", "-Wno-unused-parameter"]
+        }
+        windows: Link {
+            libs: ["user32"]
+        }
+    }
 }

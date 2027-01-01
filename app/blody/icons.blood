@@ -152,3 +152,46 @@ pub fn icon_volume(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color, mu
         }
     }
 }
+
+/// Crisp centered Minimize window bar icon.
+pub fn icon_win_minimize(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        fill_rect_tri(mut c, s * 0.18, s * 0.47, s * 0.82, s * 0.56, color)
+    }
+}
+
+/// Crisp centered Maximize / Restore sharp square icon.
+pub fn icon_win_maximize(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color, restored: bool) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink: color, caps: 0u32 }
+        if restored {
+            // Front square
+            c.line(pt(s * 0.18, s * 0.32), pt(s * 0.68, s * 0.32), st)
+            c.line(pt(s * 0.68, s * 0.32), pt(s * 0.68, s * 0.82), st)
+            c.line(pt(s * 0.68, s * 0.82), pt(s * 0.18, s * 0.82), st)
+            c.line(pt(s * 0.18, s * 0.82), pt(s * 0.18, s * 0.32), st)
+            // Back top/right edges
+            c.line(pt(s * 0.32, s * 0.32), pt(s * 0.32, s * 0.18), st)
+            c.line(pt(s * 0.32, s * 0.18), pt(s * 0.82, s * 0.18), st)
+            c.line(pt(s * 0.82, s * 0.18), pt(s * 0.82, s * 0.68), st)
+            c.line(pt(s * 0.82, s * 0.68), pt(s * 0.68, s * 0.68), st)
+        } else {
+            c.line(pt(s * 0.20, s * 0.20), pt(s * 0.80, s * 0.20), st)
+            c.line(pt(s * 0.80, s * 0.20), pt(s * 0.80, s * 0.80), st)
+            c.line(pt(s * 0.80, s * 0.80), pt(s * 0.20, s * 0.80), st)
+            c.line(pt(s * 0.20, s * 0.80), pt(s * 0.20, s * 0.20), st)
+        }
+    }
+}
+
+/// Crisp centered Close window 'X' icon.
+pub fn icon_win_close(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.6, ink: color, caps: 0u32 }
+        c.line(pt(s * 0.22, s * 0.22), pt(s * 0.78, s * 0.78), st)
+        c.line(pt(s * 0.78, s * 0.22), pt(s * 0.22, s * 0.78), st)
+    }
+}

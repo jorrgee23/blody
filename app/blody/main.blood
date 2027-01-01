@@ -434,6 +434,7 @@ pub fn main() -> u8 {
         tls.awslc.Live
         http.Client.Host
         sound.AudioSys
+        WinCtrl
         ui.WindowHost
     } {
         let search_ch: std.sync.Channel<SearchJob> = std.sync.Channel.unbounded()
@@ -455,6 +456,7 @@ pub fn main() -> u8 {
         let state = State {
             library: move init_lib
             locale_label: locale_label
+            native_win_controls: WinCtrl.has_native() != 0
         }
         let covers = Covers.new()
         let pending_logo: Option<image.Image> = load_logo_image()
@@ -535,6 +537,20 @@ pub fn main() -> u8 {
                 }
                 if std.mem.take(mut state.pending_seek_ms) is .Some(target_ms) {
                     let _ = player_ch.try_send(PlayerCmd.Seek { target_ms })
+                }
+                if state.pending_win_minimize {
+                    state.pending_win_minimize = false
+                    let _ = WinCtrl.minimize()
+                }
+                if state.pending_win_maximize {
+                    state.pending_win_maximize = false
+                    let _ = WinCtrl.toggle_maximize()
+                }
+                if std.mem.take(mut state.pending_win_resize) is .Some((rw, rh)) {
+                    let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                        w.set_logical_size(rw.to_u32(), rh.to_u32())
+                    }
+                    runner.invalidate(ui.app.MAIN)
                 }
                 if state.library_dirty {
                     state.library_dirty = false
