@@ -192,6 +192,13 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                     } else {
                                         v.on_click(Msg.PlayTrackWithQueue { track: t.clone(), queue: grp.tracks.clone() })
                                     }
+                                    let t_q = t.clone()
+                                    v.on_input { move ev =>
+                                        match ev.kind {
+                                            .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.AddToQueue { track: t_q.clone() })
+                                            _ => ui.Reply.Pass
+                                        }
+                                    }
                                     v.col("ar_tn_${ai}_$ti", ui.Box { w: .Fixed { pt: 26.0 }, h: .Hug, align: .End }) { mut v =>
                                         let num_lbl = if is_cur && s.playing { "▶" } else { "${ti + 1}" }
                                         v.text("ar_tn_t_${ai}_$ti", num_lbl, if is_cur { st_num_on } else { st_num })
@@ -202,7 +209,6 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                             v.text("ar_ta_${ai}_$ti", t.artist, st_dim)
                                         }
                                     }
-                                    draw_queue_mini_btns(mut v, "ar_tq_${ai}_$ti", t)
                                     v.text("ar_td_${ai}_$ti", format_duration(t.duration_sec), st_num)
                                     draw_like_btn(mut v, "ar_tl_${ai}_$ti", liked, accent, t, 28.0)
                                 }

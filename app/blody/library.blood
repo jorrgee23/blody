@@ -99,6 +99,11 @@ fn dedupe_track_vec(tracks: [SavedTrack]) -> (Vec<SavedTrack>, bool) {
     (out, changed)
 }
 
+pub fn dedupe_saved_tracks(tracks: [SavedTrack]) -> Vec<SavedTrack> {
+    let (out, _) = dedupe_track_vec(tracks)
+    out
+}
+
 pub fn Library.dedupe(mut lib: Library) -> bool {
     let (lk, c1) = dedupe_track_vec(lib.liked)
     lib.liked = move lk

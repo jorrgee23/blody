@@ -79,10 +79,18 @@ fn draw_fs_header(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
     v.row("fs_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 12.0, align: .Center, style: st_hdr }) { mut v =>
         v.button_box("fs_btn_back", "← Volver", .Hug, .Hug, btn_style(mut v, false, accent), Msg.CloseFullscreenPlayer)
         v.text("fs_hdr_t", "REPRODUCIENDO AHORA", st_caps)
-        v.text("fs_hdr_s", "•  ${s.player_status}", st_muted)
+        let hdr_status = if !s.playing && !s.player_status.starts_with("Error") && s.player_status != "Conectando..." {
+            "Pausado"
+        } else {
+            s.player_status
+        }
+        v.text("fs_hdr_s", "•  $hdr_status", st_muted)
         v.space()
-        let toggle_lbl = if s.fs_show_lyrics { "↑ Reproductor" } else { "↓ Letra" }
-        v.button_box("fs_btn_ly", toggle_lbl, .Hug, .Hug, btn_style(mut v, s.fs_show_lyrics, accent), Msg.ToggleFsLyrics)
+        if s.fs_show_lyrics {
+            v.button_box("fs_btn_ly", "↑ Portada", .Hug, .Hug, btn_style(mut v, false, accent), Msg.CloseFsLyrics)
+        } else {
+            v.button_box("fs_btn_ly", "↓ Ver letra", .Hug, .Hug, btn_style(mut v, false, accent), Msg.OpenFsLyrics)
+        }
         if !s.has_os_chrome {
             draw_window_controls(s, mut v, "fs")
         } else if s.native_win_controls && !s.os_fullscreen {

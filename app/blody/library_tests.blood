@@ -219,3 +219,60 @@ test "WindowMinimize exits fullscreen instead of entering mini_mode" {
     assert(s.mini_mode)
     assert(s.win_w == 460.0 && s.win_h == 118.0)
 }
+
+test "cold start defaults and search results deduplicate cleanly" {
+    let empty_lib = Library {}
+    assert(empty_lib.liked.is_empty())
+    assert(empty_lib.recent.is_empty())
+    assert(empty_lib.playlists.is_empty())
+    assert(empty_lib.eq.enabled)
+    assert(empty_lib.eq.normalized_bands().len() == 8)
+    assert(empty_lib.session.current_track.is_empty())
+    assert(empty_lib.session.queue.is_empty())
+    assert(empty_lib.session.volume == 0.85)
+
+    let a1 = SavedTrack { id: "id_omv", title: "Do I Wanna Know?", artist: "Arctic Monkeys", album: "AM", duration_sec: 273, thumb_url: "" }
+    let a2 = SavedTrack { id: "id_atv", title: "Do I Wanna Know?", artist: "Arctic Monkeys", album: "AM", duration_sec: 272, thumb_url: "" }
+    let b1 = SavedTrack { id: "id_b", title: "R U Mine?", artist: "Arctic Monkeys", album: "AM", duration_sec: 201, thumb_url: "" }
+
+    let s = State { query: "Arctic", search_seq: 1 }
+    on(mut s, Msg.SearchSongsDone { seq: 1, tracks: [a1, a2, b1], artist: .None }, mut ui.Cmds.new<Msg>())
+    assert(s.song_results.len() == 2)
+    assert(s.song_results[0].id == "id_omv")
+    assert(s.song_results[1].id == "id_b")
+}
+
+test "TrackFailed shows notice, ignores stale failures, and safely auto-skips" {
+    let t1 = SavedTrack { id: "f1", title: "First", artist: "A", album: "", duration_sec: 180, thumb_url: "" }
+    let t2 = SavedTrack { id: "f2", title: "Second", artist: "B", album: "", duration_sec: 180, thumb_url: "" }
+    let t3 = SavedTrack { id: "f3", title: "Third", artist: "C", album: "", duration_sec: 180, thumb_url: "" }
+
+    // Single track failure stops cleanly with error notice
+    let s1 = State {}
+    on(mut s1, Msg.PlayTrackWithQueue { track: t1.clone(), queue: [t1.clone()] }, mut ui.Cmds.new<Msg>())
+    on(mut s1, Msg.TrackFailed { track_id: "stale", reason: "old" }, mut ui.Cmds.new<Msg>())
+    assert(s1.playing)
+    assert(s1.playback_error.is_empty())
+    on(mut s1, Msg.TrackFailed { track_id: "f1", reason: "sin conexión" }, mut ui.Cmds.new<Msg>())
+    assert(!s1.playing)
+    assert(!s1.playback_error.is_empty())
+
+    // Queue failure auto-skips with discreet notice and caps consecutive failures
+    let s2 = State {}
+    on(mut s2, Msg.PlayTrackWithQueue { track: t1.clone(), queue: [t1.clone(), t2.clone(), t3.clone()] }, mut ui.Cmds.new<Msg>())
+    on(mut s2, Msg.TrackFailed { track_id: "f1", reason: "403" }, mut ui.Cmds.new<Msg>())
+    assert(s2.queue_index == 1)
+    assert(s2.now_playing is .Some(np) && np.id == "f2")
+    assert(s2.playing)
+    assert(!s2.playback_error.is_empty())
+
+    on(mut s2, Msg.TrackFailed { track_id: "f2", reason: "403" }, mut ui.Cmds.new<Msg>())
+    assert(s2.queue_index == 2)
+    assert(s2.now_playing is .Some(np) && np.id == "f3")
+    assert(s2.playing)
+
+    // 3rd consecutive failure stops auto-skipping to avoid offline loops
+    on(mut s2, Msg.TrackFailed { track_id: "f3", reason: "403" }, mut ui.Cmds.new<Msg>())
+    assert(!s2.playing)
+    assert(!s2.playback_error.is_empty())
+}

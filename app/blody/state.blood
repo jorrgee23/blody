@@ -58,6 +58,7 @@ pub fn SavedAlbum.from_yt(a: ytmusic.Album) -> SavedAlbum {
 pub enum Msg {
     Tick
     GoExplore
+    ReloadExplore
     GoSearch
     GoLiked
     GoRecent
@@ -92,6 +93,7 @@ pub enum Msg {
     NextTrack
     PrevTrack
     TrackFinished
+    TrackFailed { track_id: str, reason: str }
     ToggleShuffle
     ToggleRepeat
     ToggleMute
@@ -163,6 +165,7 @@ pub struct State {
     pub playing: bool = false
     pub player_status: str = "Listo"
     pub playback_error: str = ""
+    pub consecutive_failures: u64 = 0
     pub show_queue: bool = false
     pub elapsed_ms: u64 = 0
     pub duration_ms: u64 = 0
@@ -205,6 +208,7 @@ pub struct State {
     pub pending_volume: Option<f32> = .None
     pub pending_seek_ms: Option<u64> = .None
     pub pending_eq: Option<(bool, Vec<f32>)> = .None
+    pub pending_explore_reload: bool = false
     pub library_dirty: bool = false
 }
 
@@ -403,6 +407,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.GoExplore => s.page = .Explore
+        Msg.ReloadExplore => {
+            s.explore_loading = true
+            s.pending_explore_reload = true
+        }
         Msg.GoSearch => s.page = .Search
         Msg.GoLiked => s.page = .Liked
         Msg.GoRecent => s.page = .Recent
@@ -497,6 +505,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let first = all[0].clone()
                 s.queue = move all
                 s.queue_index = 0
+                s.consecutive_failures = 0
                 start_track(mut s, move first)
             }
         }
@@ -505,6 +514,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let first = tracks[0].clone()
                 s.queue = move tracks
                 s.queue_index = 0
+                s.consecutive_failures = 0
                 start_track(mut s, move first)
             }
         }
@@ -555,6 +565,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.PlayQueueIndex { index } => {
             if index < s.queue.len() {
                 s.queue_index = index
+                s.consecutive_failures = 0
                 let t = s.queue[index].clone()
                 start_track(mut s, move t)
             }
@@ -596,6 +607,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     break
                 }
             }
+            s.consecutive_failures = 0
             start_track(mut s, move track)
         }
         Msg.SetQuery { text } => {
@@ -644,12 +656,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     break
                 }
             }
+            s.consecutive_failures = 0
             start_track(mut s, move track)
         }
         Msg.TogglePlay => {
             if s.now_playing is .Some(np) {
                 if s.restored_track_unloaded {
                     let resume_ms = s.elapsed_ms
+                    s.consecutive_failures = 0
                     start_track(mut s, np.clone(), resume_ms)
                 } else {
                     s.playing = !s.playing
@@ -668,6 +682,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                         break
                     }
                 }
+                s.consecutive_failures = 0
                 start_track(mut s, move t)
             }
         }
@@ -676,6 +691,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.queue.len() > 0 {
                 let next_i = next_queue_index(mut s)
                 s.queue_index = next_i
+                s.consecutive_failures = 0
                 let track = s.queue[next_i].clone()
                 start_track(mut s, move track)
             }
@@ -685,6 +701,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.queue.len() > 0 {
                 let prev_i = if s.queue_index == 0 { s.queue.len() - 1 } else { s.queue_index - 1 }
                 s.queue_index = prev_i
+                s.consecutive_failures = 0
                 let track = s.queue[prev_i].clone()
                 start_track(mut s, move track)
             }
@@ -703,6 +720,31 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.playing = false
                 s.player_status = "Finalizado"
             }
+        }
+        Msg.TrackFailed { track_id, reason } => {
+            let .Some(np) = s.now_playing else { return }
+            if np.id != track_id {
+                return
+            }
+            let title = np.title.clone()
+            s.consecutive_failures += 1
+            let can_auto_skip = s.queue.len() > 1
+                && !s.repeat
+                && s.consecutive_failures < 3
+                && (s.shuffle || s.queue_index + 1 < s.queue.len())
+            if can_auto_skip {
+                let next_i = next_queue_index(mut s)
+                if next_i != s.queue_index && next_i < s.queue.len() {
+                    s.queue_index = next_i
+                    let next_t = s.queue[next_i].clone()
+                    start_track(mut s, move next_t)
+                    s.playback_error = "No se pudo reproducir \"$title\" ($reason). Saltando a la siguiente..."
+                    return
+                }
+            }
+            s.playing = false
+            s.player_status = "Error"
+            s.playback_error = "No se pudo reproducir \"$title\": $reason"
         }
         Msg.ToggleShuffle => s.shuffle = !s.shuffle
         Msg.ToggleRepeat => s.repeat = !s.repeat
@@ -937,7 +979,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if seq == s.search_seq && !s.query.trim().is_empty() {
                 s.searching = false
                 s.search_error = ""
-                s.song_results = move tracks
+                s.song_results = dedupe_saved_tracks(tracks)
                 s.search_artist = move artist
             }
         }
@@ -993,13 +1035,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.playing = playing
             if status.starts_with("Error:") {
                 s.playback_error = status.clone()
-            } else if status.starts_with("AAC") || status == "Reproduciendo" {
+            } else if status.starts_with("AAC") {
+                s.playback_error = ""
+                s.consecutive_failures = 0
+            } else if status == "Reproduciendo" {
                 s.playback_error = ""
             }
             s.player_status = move status
         }
         Msg.ProgressUpdate { elapsed_ms, duration_ms } => {
             s.elapsed_ms = elapsed_ms
+            if elapsed_ms > 0 {
+                s.consecutive_failures = 0
+            }
             if duration_ms > 0 {
                 s.duration_ms = duration_ms
             }

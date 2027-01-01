@@ -353,17 +353,26 @@ fn player_worker(
                 let stream = match move stream_opt {
                     .Some(st) => move st
                     .None => {
+                        if speaker_opt.is_none() {
+                            let _ = events.try_send(Msg.TrackFailed { track_id: track.id.clone(), reason: "dispositivo de audio no disponible" })
+                            continue
+                        }
                         let stream_res = try {
                             ytmusic.resolve_hls_for_track(track.id, track.title, track.artist, track.duration_sec, locale)?
                         }
                         match move stream_res {
                             .Ok(st) => move st
                             .Err(e) => {
-                                let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: ${e.user_message()}" })
+                                let _ = events.try_send(Msg.TrackFailed { track_id: track.id.clone(), reason: e.user_message() })
                                 continue
                             }
                         }
                     }
+                }
+
+                if stream.segments.is_empty() {
+                    let _ = events.try_send(Msg.TrackFailed { track_id: track.id.clone(), reason: "stream de audio vacío" })
+                    continue
                 }
 
                 let total_ms = if stream.total_ms > 0 { stream.total_ms } else { track.duration_sec * 1000 }
@@ -373,7 +382,7 @@ fn player_worker(
                     let dec = match move dec_res {
                         .Ok(d) => move d
                         .Err(_) => {
-                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: decodificador AAC no disponible" })
+                            let _ = events.try_send(Msg.TrackFailed { track_id: track.id.clone(), reason: "decodificador AAC no disponible" })
                             continue
                         }
                     }
@@ -404,6 +413,7 @@ fn player_worker(
                     let last_report_ms: u64 = 0
                     let aborted = false
                     let reached_eof = false
+                    let decoded_any = false
                     let retried_seg = false
 
                     loop {
@@ -488,7 +498,7 @@ fn player_worker(
                                             continue
                                         }
                                     }
-                                    let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: fallo de red al cargar el audio" })
+                                    let _ = events.try_send(Msg.TrackFailed { track_id: track.id.clone(), reason: "fallo de red al cargar el audio" })
                                     break
                                 }
                             }
@@ -507,6 +517,7 @@ fn player_worker(
                             if frames == 0 {
                                 continue
                             }
+                            decoded_any = true
 
                             let sample_count = frames * 2
                             let sent: u64 = 0
@@ -590,7 +601,11 @@ fn player_worker(
                         if aborted { break }
                     }
                     if !aborted && reached_eof {
-                        let _ = events.try_send(Msg.TrackFinished)
+                        if decoded_any {
+                            let _ = events.try_send(Msg.TrackFinished)
+                        } else {
+                            let _ = events.try_send(Msg.TrackFailed { track_id: track.id.clone(), reason: "stream sin audio válido" })
+                        }
                     }
                 }
             }
@@ -735,6 +750,16 @@ pub fn main() -> u8 {
         }
         let has_restored = restored_np.is_some()
         let init_vol = std.f32.clamp(init_sess.volume, 0.0, 1.0)
+        let safe_q_idx = if init_sess.queue.is_empty() || init_sess.queue_index >= init_sess.queue.len() {
+            0u64
+        } else {
+            init_sess.queue_index
+        }
+        let safe_elapsed = if init_sess.duration_ms > 0 && init_sess.elapsed_ms > init_sess.duration_ms {
+            init_sess.duration_ms
+        } else {
+            init_sess.elapsed_ms
+        }
         let state = State {
             library: move init_lib
             locale_label: locale_label
@@ -742,10 +767,10 @@ pub fn main() -> u8 {
             has_os_chrome: WinCtrl.has_os_chrome() != 0
             now_playing: move restored_np
             restored_track_unloaded: has_restored
-            elapsed_ms: init_sess.elapsed_ms
+            elapsed_ms: safe_elapsed
             duration_ms: init_sess.duration_ms
             queue: init_sess.queue.clone()
-            queue_index: init_sess.queue_index
+            queue_index: safe_q_idx
             volume: if init_sess.muted { 0.0 } else { init_vol }
             prev_volume: if init_vol > 0.01 { init_vol } else { 0.85 }
             muted: init_sess.muted
@@ -854,6 +879,10 @@ pub fn main() -> u8 {
 
                 queue_visible_covers(state, mut covers, cover_reqs)
 
+                if state.pending_explore_reload {
+                    state.pending_explore_reload = false
+                    let _ = search_ch.try_send(SearchJob.Explore)
+                }
                 if std.mem.take(mut state.pending_search) is .Some((seq, q)) {
                     let _ = search_ch.try_send(SearchJob.Songs { seq, query: move q })
                 }
