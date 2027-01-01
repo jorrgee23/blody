@@ -62,11 +62,16 @@ fn lay_out_lyrics(mut v: ui.View<Msg>, texts: [str], font: ui.Font, max_w: f32, 
 }
 
 fn draw_fs_header(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
+    let right_pad: f32 = if !s.has_os_chrome || (s.native_win_controls && !s.os_fullscreen) {
+        0.0
+    } else {
+        20.0
+    }
     let st_hdr = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         border_w: 0.0
         radius: 0.0
-        pad: ui.Insets { left: 20.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+        pad: ui.Insets { left: 20.0, top: 0.0, right: right_pad, bottom: 0.0, specified: true }
     })
     let st_caps = v.style(ui.Style { color: .Some(c_bone()), font: font_caps() })
     let st_muted = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
@@ -78,7 +83,11 @@ fn draw_fs_header(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
         v.space()
         let toggle_lbl = if s.fs_show_lyrics { "↑ Reproductor" } else { "↓ Letra" }
         v.button_box("fs_btn_ly", toggle_lbl, .Hug, .Hug, btn_style(mut v, s.fs_show_lyrics, accent), Msg.ToggleFsLyrics)
-        draw_window_controls(s, mut v, "fs")
+        if !s.has_os_chrome {
+            draw_window_controls(s, mut v, "fs")
+        } else if s.native_win_controls && !s.os_fullscreen {
+            v.rect("fs_win_cap_pad", ui.Box { w: .Fixed { pt: 142.0 }, h: .Fixed { pt: 1.0 } })
+        }
     }
 }
 

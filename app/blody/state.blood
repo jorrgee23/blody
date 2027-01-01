@@ -101,6 +101,7 @@ pub enum Msg {
     OpenFullscreenLyrics
     CloseFullscreenPlayer
     ToggleOsFullscreen
+    ToggleMiniMode
     WindowMinimize
     WindowMaximize
     WindowClose
@@ -174,6 +175,7 @@ pub struct State {
     pub win_w: f32 = 1280.0
     pub win_h: f32 = 800.0
     pub native_win_controls: bool = false
+    pub has_os_chrome: bool = false
     pub os_fullscreen: bool = false
     pub os_maximized: bool = false
     pub mini_mode: bool = false
@@ -728,6 +730,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.fullscreen_player = false
                 s.fs_show_lyrics = false
                 s.lyrics_off = .None
+            } else if s.os_fullscreen {
+                s.os_fullscreen = false
+                cmds.fullscreen()
             }
         }
         Msg.OpenFullscreenPlayer => {
@@ -772,30 +777,49 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 cmds.fullscreen()
             }
         }
+        Msg.ToggleMiniMode => {
+            if s.os_fullscreen {
+                s.os_fullscreen = false
+                cmds.fullscreen()
+            } else if s.mini_mode {
+                s.mini_mode = false
+                s.win_w = s.saved_w
+                s.win_h = s.saved_h
+                s.pending_win_resize = .Some((s.saved_w, s.saved_h))
+            } else {
+                s.saved_w = if s.win_w >= 640.0 { s.win_w } else { 1280.0 }
+                s.saved_h = if s.win_h >= 440.0 { s.win_h } else { 800.0 }
+                s.fullscreen_player = false
+                s.fs_show_lyrics = false
+                s.lyrics_off = .None
+                s.mini_mode = true
+                s.win_w = 460.0
+                s.win_h = 118.0
+                s.pending_win_resize = .Some((460.0, 118.0))
+            }
+        }
         Msg.WindowMinimize => {
             if s.native_win_controls {
+                s.os_fullscreen = false
                 s.pending_win_minimize = true
+            } else if s.os_fullscreen {
+                s.os_fullscreen = false
+                cmds.fullscreen()
+            } else if s.mini_mode {
+                s.mini_mode = false
+                s.win_w = s.saved_w
+                s.win_h = s.saved_h
+                s.pending_win_resize = .Some((s.saved_w, s.saved_h))
             } else {
-                if s.os_fullscreen {
-                    s.os_fullscreen = false
-                    cmds.fullscreen()
-                }
-                if s.mini_mode {
-                    s.mini_mode = false
-                    s.win_w = s.saved_w
-                    s.win_h = s.saved_h
-                    s.pending_win_resize = .Some((s.saved_w, s.saved_h))
-                } else {
-                    s.saved_w = if s.win_w >= 640.0 { s.win_w } else { 1280.0 }
-                    s.saved_h = if s.win_h >= 440.0 { s.win_h } else { 800.0 }
-                    s.fullscreen_player = false
-                    s.fs_show_lyrics = false
-                    s.lyrics_off = .None
-                    s.mini_mode = true
-                    s.win_w = 460.0
-                    s.win_h = 118.0
-                    s.pending_win_resize = .Some((460.0, 118.0))
-                }
+                s.saved_w = if s.win_w >= 640.0 { s.win_w } else { 1280.0 }
+                s.saved_h = if s.win_h >= 440.0 { s.win_h } else { 800.0 }
+                s.fullscreen_player = false
+                s.fs_show_lyrics = false
+                s.lyrics_off = .None
+                s.mini_mode = true
+                s.win_w = 460.0
+                s.win_h = 118.0
+                s.pending_win_resize = .Some((460.0, 118.0))
             }
         }
         Msg.OpenFsLyrics => {

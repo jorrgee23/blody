@@ -201,3 +201,21 @@ test "url_cache_key hashes long URLs without overflow" {
     assert(k2.len() == 16)
     assert(k1 != k2)
 }
+
+test "WindowMinimize exits fullscreen instead of entering mini_mode" {
+    let s = State { win_w: 1920.0, win_h: 1080.0, os_fullscreen: true }
+    on(mut s, Msg.WindowMinimize, mut ui.Cmds.new<Msg>())
+    assert(!s.os_fullscreen)
+    assert(!s.mini_mode)
+    assert(s.pending_win_resize.is_none())
+
+    s.os_fullscreen = true
+    on(mut s, Msg.ToggleMiniMode, mut ui.Cmds.new<Msg>())
+    assert(!s.os_fullscreen)
+    assert(!s.mini_mode)
+    assert(s.pending_win_resize.is_none())
+
+    on(mut s, Msg.ToggleMiniMode, mut ui.Cmds.new<Msg>())
+    assert(s.mini_mode)
+    assert(s.win_w == 460.0 && s.win_h == 118.0)
+}

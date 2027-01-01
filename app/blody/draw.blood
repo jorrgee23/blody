@@ -106,6 +106,9 @@ pub fn draw_window_controls(s: State, mut v: ui.View<Msg>, prefix: str) {
 }
 
 fn draw_window_bar(s: State, mut v: ui.View<Msg>) {
+    if !s.native_win_controls && s.has_os_chrome {
+        return
+    }
     let st_side_top = v.style(ui.Style {
         bg: .Some(c_sidebar())
         border_w: 0.0
@@ -120,14 +123,15 @@ fn draw_window_bar(s: State, mut v: ui.View<Msg>) {
         v.rect("wb_side_pad", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 34.0 }, style: st_side_top })
         v.row("wb_main_strip", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 0.0, align: .Center, style: st_main_top }) { mut v =>
             v.space()
-            draw_window_controls(s, mut v, "wb")
+            if !s.native_win_controls {
+                draw_window_controls(s, mut v, "wb")
+            }
         }
     }
 }
 
 fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: ui.View<Msg>) {
-    let mw = if s.win_w >= 320.0 && s.win_w <= 680.0 { s.win_w } else { 460.0 }
-    let mh = if s.win_h >= 100.0 && s.win_h <= 220.0 { s.win_h } else { 118.0 }
+    let mw = if s.win_w > 60.0 { s.win_w } else { 460.0 }
 
     let st_bg = v.style(ui.Style {
         gradient: .Some(ui.Gradient {
@@ -182,7 +186,7 @@ fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: 
     let ratio = std.f32.clamp(v.spring("mn_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
     let fill_w = ratio * mw
 
-    v.col("mini_root", ui.Box { w: .Fixed { pt: mw }, h: .Fixed { pt: mh }, gap: 0.0, style: st_bg }) { mut v =>
+    v.col("mini_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_bg }) { mut v =>
         v.row("mn_top", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, style: st_top }) { mut v =>
             v.row("mn_expand", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, style: st_expand }) { mut v =>
                 v.on_click(Msg.WindowMaximize)
@@ -191,7 +195,11 @@ fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: 
                 v.text("mn_exp_t", "•  ↗ Ampliar", st_expand_lbl)
             }
             v.space()
-            draw_window_controls(s, mut v, "mn")
+            if !s.has_os_chrome {
+                draw_window_controls(s, mut v, "mn")
+            } else if s.native_win_controls && !s.os_fullscreen {
+                v.rect("mn_win_cap_pad", ui.Box { w: .Fixed { pt: 142.0 }, h: .Fixed { pt: 1.0 } })
+            }
         }
         v.row("mn_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
             if mini_display_track(s) is .Some((t, hint)) {
@@ -1410,6 +1418,7 @@ fn draw_shortcuts_overlay(s: State, accent: ThemeColor, keys_t: f32, mut v: ui.V
                 ("E  /  Ctrl + 5", "Ecualizador"),
                 ("P", "Reproductor grande"),
                 ("L", "Letra en tiempo real (en vista grande)"),
+                ("Ctrl + M", "Blody Mini (compacto)"),
                 ("?", "Mostrar u ocultar atajos"),
             ]
             for i in 0..pairs.len() {
@@ -1442,6 +1451,7 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
     v.key(ui.KeyIn.Char { ch: 52 }, ctrl, Msg.GoPlaylists)
     v.key(ui.KeyIn.Char { ch: 53 }, ctrl, Msg.GoSettings)
     v.key(ui.KeyIn.Char { ch: 54 }, ctrl, Msg.GoRecent)
+    v.key(ui.KeyIn.Char { ch: 109 }, ctrl, Msg.ToggleMiniMode)
     v.key(ui.KeyIn.Escape, none, Msg.CloseOverlay)
 
     if !typing_page {

@@ -32,6 +32,7 @@ Package {
         }
         windows: Link {
             libs: ["user32", "ole32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
 }

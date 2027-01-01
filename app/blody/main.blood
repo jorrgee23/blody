@@ -723,6 +723,7 @@ pub fn main() -> u8 {
         let cover_ready: std.sync.Channel<CoverReady> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move cover_ready)
 
+        let _ = WinCtrl.prepare_platform()
         let locale = detect_locale()
         let locale_label = "${locale.hl}/${locale.gl}"
         let init_lib = load_library()
@@ -738,6 +739,7 @@ pub fn main() -> u8 {
             library: move init_lib
             locale_label: locale_label
             native_win_controls: WinCtrl.has_native() != 0
+            has_os_chrome: WinCtrl.has_os_chrome() != 0
             now_playing: move restored_np
             restored_track_unloaded: has_restored
             elapsed_ms: init_sess.elapsed_ms
@@ -920,18 +922,19 @@ pub fn main() -> u8 {
                 }
                 if state.pending_win_minimize {
                     state.pending_win_minimize = false
-                    let _ = WinCtrl.minimize()
+                    let h = runner.window_handle(ui.app.MAIN)
+                    let _ = WinCtrl.minimize(h)
                 }
                 if state.pending_win_maximize {
                     state.pending_win_maximize = false
-                    let _ = WinCtrl.toggle_maximize()
+                    let h = runner.window_handle(ui.app.MAIN)
+                    let _ = WinCtrl.toggle_maximize(h)
                 }
                 if std.mem.take(mut state.pending_win_resize) is .Some((rw, rh)) {
                     let rw_u = rw.to_u32()
                     let rh_u = rh.to_u32()
                     let _ = runner.with_window(ui.app.MAIN) { mut w =>
                         w.set_logical_size(rw_u, rh_u)
-                        let _ = w.post_event(2u32, 0u32, (rw_u * 16u32).to_i32(), (rh_u * 16u32).to_i32())
                     }
                     runner.invalidate(ui.app.MAIN)
                 }
@@ -944,7 +947,20 @@ pub fn main() -> u8 {
                 let alive = runner.next(
                     mut state,
                     { _s, mut sh =>
-                        sh.window(ui.app.MAIN, "Blody", 1280.0, 800.0)
+                        if _s.native_win_controls {
+                            sh.window_with(
+                                ui.app.MAIN,
+                                "Blody",
+                                ui.app.WindowSpec {
+                                    kind: .Standard {
+                                        initial_size: ui.Size { w: 1280.0, h: 800.0 }
+                                        toolbar: .Unified { sidebar_w: 220.0 }
+                                    }
+                                },
+                            )
+                        } else {
+                            sh.window(ui.app.MAIN, "Blody", 1280.0, 800.0)
+                        }
                         sh.on_change { info => Msg.Resized { w: info.w, h: info.h } }
                         sh.every("pump", std.time.millis(50), Msg.Tick)
                     },

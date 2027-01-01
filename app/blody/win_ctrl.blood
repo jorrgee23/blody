@@ -1,7 +1,9 @@
 namespace blody
 
 pub shareable extern service WinCtrl {
+    fn prepare_platform() -> u64 = "blody_win_prepare_platform"
     fn has_native() -> u64 = "blody_win_has_native"
-    fn minimize() -> u64 = "blody_win_minimize"
-    fn toggle_maximize() -> u64 = "blody_win_toggle_maximize"
+    fn has_os_chrome() -> u64 = "blody_win_has_os_chrome"
+    fn minimize(host: u64) -> u64 = "blody_win_minimize"
+    fn toggle_maximize(host: u64) -> u64 = "blody_win_toggle_maximize"
 }
