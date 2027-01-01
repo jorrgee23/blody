@@ -10,3 +10,49 @@ test "decode_f32le_bytes decodes IEEE-754 little-endian floats" {
     assert(out[0] == 1.0)
     assert(out[1] == -0.5)
 }
+
+fn make_sine_60hz(frames: u64, amp: f32) -> Vec<f32> {
+    let buf: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    let step = std.f32.TAU * 60.0 / SAMPLE_RATE.to_f32()
+    for i in 0..frames {
+        let s = std.f32.sin(i.to_f32() * step) * amp
+        buf[i * 2 + 0] = s
+        buf[i * 2 + 1] = s
+    }
+    buf
+}
+
+fn tail_peak(samples: [f32]) -> f32 {
+    let start = samples.len() / 2
+    let pk: f32 = 0.0
+    for i in start..samples.len() {
+        let v = if samples[i] < 0.0 { -samples[i] } else { samples[i] }
+        if v > pk { pk = v }
+    }
+    pk
+}
+
+test "8-band biquad EQ boosts and attenuates 60 Hz cleanly" {
+    provide { AudioSys } {
+        let frames: u64 = 4096
+        let flat_g: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let boost_g: Vec<f32> = [9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let cut_g: Vec<f32> = [-9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+        let flat = make_sine_60hz(frames, 0.25)
+        AudioSys.eq_process_test(flat_g, mut flat.items.slice_mut(0, flat.len()))
+        let pk_flat = tail_peak(flat)
+
+        let boost = make_sine_60hz(frames, 0.25)
+        AudioSys.eq_process_test(boost_g, mut boost.items.slice_mut(0, boost.len()))
+        let pk_boost = tail_peak(boost)
+
+        let cut = make_sine_60hz(frames, 0.25)
+        AudioSys.eq_process_test(cut_g, mut cut.items.slice_mut(0, cut.len()))
+        let pk_cut = tail_peak(cut)
+
+        assert(pk_flat > 0.24 && pk_flat < 0.26)
+        assert(pk_boost > pk_flat * 1.5)
+        assert(pk_cut < pk_flat * 0.65)
+    }
+}

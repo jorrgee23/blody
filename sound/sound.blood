@@ -2,6 +2,7 @@ namespace sound
 
 pub const SAMPLE_RATE: u64 = 44100
 pub const DEFAULT_BUFFER_FRAMES: u32 = 32768
+pub const EQ_BANDS: u64 = 8
 
 pub enum Error {
     DeviceOpenFailed
@@ -14,6 +15,8 @@ pub shareable extern service AudioSys {
     fn pause(handle: u64) = "bl_sound_pause"
     fn resume(handle: u64) = "bl_sound_resume"
     fn set_volume(handle: u64, volume: f32) = "bl_sound_set_volume"
+    fn set_eq(handle: u64, enabled: u32, gains_db: [f32]) = "bl_sound_set_eq"
+    fn eq_process_test(gains_db: [f32], mut samples: [f32]) = "bl_sound_eq_process_test"
     fn flush(handle: u64) = "bl_sound_flush"
     fn heard_frames(handle: u64) -> u64 = "bl_sound_heard_frames"
     fn close(handle: u64) = "bl_sound_close"
@@ -106,6 +109,10 @@ pub fn Speaker.resume(s: Speaker) needs { AudioSys } {
 
 pub fn Speaker.set_volume(s: Speaker, volume: f32) needs { AudioSys } {
     AudioSys.set_volume(s.handle, volume)
+}
+
+pub fn Speaker.set_eq(s: Speaker, enabled: bool, gains_db: [f32]) needs { AudioSys } {
+    AudioSys.set_eq(s.handle, if enabled { 1u32 } else { 0u32 }, gains_db)
 }
 
 pub fn Speaker.flush(s: Speaker) needs { AudioSys } {

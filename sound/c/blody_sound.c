@@ -8,13 +8,113 @@
 #include "miniaudio.h"
 #include "opus.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef BL_PI
+#define BL_PI 3.14159265358979323846f
+#endif
+
 #define BL_SAMPLE_RATE 44100
 #define BL_CHANNELS 2
+#define BL_EQ_BANDS 8
+
+static const float BL_EQ_FREQS[BL_EQ_BANDS] = {
+    60.0f, 150.0f, 400.0f, 1000.0f, 2500.0f, 6000.0f, 12000.0f, 16000.0f
+};
+
+typedef struct BlBiquad {
+    float b0, b1, b2;
+    float a1, a2;
+    float z1, z2;
+} BlBiquad;
+
+static void biquad_set_identity(BlBiquad *f) {
+    f->b0 = 1.0f;
+    f->b1 = 0.0f;
+    f->b2 = 0.0f;
+    f->a1 = 0.0f;
+    f->a2 = 0.0f;
+}
+
+static void biquad_reset(BlBiquad *f) {
+    f->z1 = 0.0f;
+    f->z2 = 0.0f;
+}
+
+static void biquad_config(BlBiquad *f, int band, float freq, float gain_db, float sample_rate) {
+    if (fabsf(gain_db) < 0.05f) {
+        biquad_set_identity(f);
+        return;
+    }
+    if (gain_db > 12.0f) gain_db = 12.0f;
+    if (gain_db < -12.0f) gain_db = -12.0f;
+
+    float A = powf(10.0f, gain_db / 40.0f);
+    float w0 = 2.0f * BL_PI * (freq / sample_rate);
+    float cos_w0 = cosf(w0);
+    float sin_w0 = sinf(w0);
+    float b0, b1, b2, a0, a1, a2;
+
+    if (band == 0) {
+        /* Low-shelf (S = 1.0, Q = 1 / sqrt(2)) */
+        float q = 0.70710678f;
+        float alpha = sin_w0 / (2.0f * q);
+        float sq = 2.0f * sqrtf(A) * alpha;
+        b0 = A * ((A + 1.0f) - (A - 1.0f) * cos_w0 + sq);
+        b1 = 2.0f * A * ((A - 1.0f) - (A + 1.0f) * cos_w0);
+        b2 = A * ((A + 1.0f) - (A - 1.0f) * cos_w0 - sq);
+        a0 = (A + 1.0f) + (A - 1.0f) * cos_w0 + sq;
+        a1 = -2.0f * ((A - 1.0f) + (A + 1.0f) * cos_w0);
+        a2 = (A + 1.0f) + (A - 1.0f) * cos_w0 - sq;
+    } else if (band == BL_EQ_BANDS - 1) {
+        /* High-shelf (S = 1.0, Q = 1 / sqrt(2)) */
+        float q = 0.70710678f;
+        float alpha = sin_w0 / (2.0f * q);
+        float sq = 2.0f * sqrtf(A) * alpha;
+        b0 = A * ((A + 1.0f) + (A - 1.0f) * cos_w0 + sq);
+        b1 = -2.0f * A * ((A - 1.0f) + (A + 1.0f) * cos_w0);
+        b2 = A * ((A + 1.0f) + (A - 1.0f) * cos_w0 - sq);
+        a0 = (A + 1.0f) - (A - 1.0f) * cos_w0 + sq;
+        a1 = 2.0f * ((A - 1.0f) - (A + 1.0f) * cos_w0);
+        a2 = (A + 1.0f) - (A - 1.0f) * cos_w0 - sq;
+    } else {
+        /* Peaking EQ (Q = 1.1) */
+        float q = 1.1f;
+        float alpha = sin_w0 / (2.0f * q);
+        b0 = 1.0f + alpha * A;
+        b1 = -2.0f * cos_w0;
+        b2 = 1.0f - alpha * A;
+        a0 = 1.0f + alpha / A;
+        a1 = -2.0f * cos_w0;
+        a2 = 1.0f - alpha / A;
+    }
+
+    float inv_a0 = 1.0f / a0;
+    f->b0 = b0 * inv_a0;
+    f->b1 = b1 * inv_a0;
+    f->b2 = b2 * inv_a0;
+    f->a1 = a1 * inv_a0;
+    f->a2 = a2 * inv_a0;
+}
+
+static inline float biquad_step(BlBiquad *f, float x) {
+    float y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+static inline float soft_clip(float s) {
+    float a = fabsf(s);
+    if (a > 0.92f) {
+        return copysignf(0.92f + 0.08f * tanhf((a - 0.92f) / 0.08f), s);
+    }
+    return s;
+}
 
 typedef struct BlSpeaker {
     ma_device device;
@@ -26,6 +126,14 @@ typedef struct BlSpeaker {
     _Atomic uint64_t heard_frames;
     _Atomic uint32_t paused;
     _Atomic uint32_t volume_bits; /* float stored as u32 */
+    _Atomic uint32_t eq_enabled;
+    _Atomic int32_t eq_gain_mdb[BL_EQ_BANDS];
+    _Atomic uint32_t eq_gen;
+    _Atomic uint32_t eq_reset_state;
+    uint32_t applied_eq_gen;
+    int eq_active;
+    BlBiquad eq_l[BL_EQ_BANDS];
+    BlBiquad eq_r[BL_EQ_BANDS];
     int device_started;
 } BlSpeaker;
 
@@ -59,10 +167,45 @@ static void data_callback(ma_device *pDevice, void *pOutput, const void *pInput,
     uint32_t to_read = (avail < (uint64_t)frameCount) ? (uint32_t)avail : frameCount;
     float vol = load_volume(sp);
 
-    for (uint32_t i = 0; i < to_read; i++) {
-        uint32_t idx = (uint32_t)((r + i) & sp->mask) * BL_CHANNELS;
-        out[i * BL_CHANNELS + 0] = sp->ring[idx + 0] * vol;
-        out[i * BL_CHANNELS + 1] = sp->ring[idx + 1] * vol;
+    if (atomic_exchange_explicit(&sp->eq_reset_state, 0, memory_order_acquire)) {
+        for (int b = 0; b < BL_EQ_BANDS; b++) {
+            biquad_reset(&sp->eq_l[b]);
+            biquad_reset(&sp->eq_r[b]);
+        }
+    }
+
+    uint32_t gen = atomic_load_explicit(&sp->eq_gen, memory_order_acquire);
+    if (gen != sp->applied_eq_gen) {
+        uint32_t enabled = atomic_load_explicit(&sp->eq_enabled, memory_order_relaxed);
+        int any_nz = 0;
+        for (int b = 0; b < BL_EQ_BANDS; b++) {
+            float db = (float)atomic_load_explicit(&sp->eq_gain_mdb[b], memory_order_relaxed) * 0.001f;
+            if (fabsf(db) >= 0.05f) any_nz = 1;
+            biquad_config(&sp->eq_l[b], b, BL_EQ_FREQS[b], db, (float)BL_SAMPLE_RATE);
+            biquad_config(&sp->eq_r[b], b, BL_EQ_FREQS[b], db, (float)BL_SAMPLE_RATE);
+        }
+        sp->eq_active = (enabled && any_nz) ? 1 : 0;
+        sp->applied_eq_gen = gen;
+    }
+
+    if (sp->eq_active) {
+        for (uint32_t i = 0; i < to_read; i++) {
+            uint32_t idx = (uint32_t)((r + i) & sp->mask) * BL_CHANNELS;
+            float sl = sp->ring[idx + 0];
+            float sr = sp->ring[idx + 1];
+            for (int b = 0; b < BL_EQ_BANDS; b++) {
+                sl = biquad_step(&sp->eq_l[b], sl);
+                sr = biquad_step(&sp->eq_r[b], sr);
+            }
+            out[i * BL_CHANNELS + 0] = soft_clip(sl) * vol;
+            out[i * BL_CHANNELS + 1] = soft_clip(sr) * vol;
+        }
+    } else {
+        for (uint32_t i = 0; i < to_read; i++) {
+            uint32_t idx = (uint32_t)((r + i) & sp->mask) * BL_CHANNELS;
+            out[i * BL_CHANNELS + 0] = sp->ring[idx + 0] * vol;
+            out[i * BL_CHANNELS + 1] = sp->ring[idx + 1] * vol;
+        }
     }
     if (to_read < frameCount) {
         memset(out + (size_t)to_read * BL_CHANNELS, 0, (size_t)(frameCount - to_read) * BL_CHANNELS * sizeof(float));
@@ -91,6 +234,18 @@ uint64_t bl_sound_open(uint32_t buffer_frames) {
     atomic_init(&sp->write_pos, 0);
     atomic_init(&sp->heard_frames, 0);
     atomic_init(&sp->paused, 1);
+    atomic_init(&sp->eq_enabled, 1);
+    atomic_init(&sp->eq_gen, 1);
+    atomic_init(&sp->eq_reset_state, 0);
+    sp->applied_eq_gen = 1;
+    sp->eq_active = 0;
+    for (int b = 0; b < BL_EQ_BANDS; b++) {
+        atomic_init(&sp->eq_gain_mdb[b], 0);
+        biquad_set_identity(&sp->eq_l[b]);
+        biquad_reset(&sp->eq_l[b]);
+        biquad_set_identity(&sp->eq_r[b]);
+        biquad_reset(&sp->eq_r[b]);
+    }
     store_volume(sp, 0.85f);
 
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
@@ -160,6 +315,48 @@ void bl_sound_flush(uint64_t handle) {
     uint64_t w = atomic_load_explicit(&sp->write_pos, memory_order_acquire);
     atomic_store_explicit(&sp->read_pos, w, memory_order_release);
     atomic_store_explicit(&sp->heard_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&sp->eq_reset_state, 1, memory_order_release);
+}
+
+void bl_sound_set_eq(uint64_t handle, uint32_t enabled, const float *gains_db, size_t count) {
+    BlSpeaker *sp = (BlSpeaker *)(uintptr_t)handle;
+    if (!sp) return;
+    atomic_store_explicit(&sp->eq_enabled, enabled ? 1u : 0u, memory_order_relaxed);
+    for (size_t b = 0; b < BL_EQ_BANDS; b++) {
+        float db = (gains_db && b < count) ? gains_db[b] : 0.0f;
+        if (db > 12.0f) db = 12.0f;
+        if (db < -12.0f) db = -12.0f;
+        int32_t mdb = (int32_t)lrintf(db * 1000.0f);
+        atomic_store_explicit(&sp->eq_gain_mdb[b], mdb, memory_order_relaxed);
+    }
+    atomic_fetch_add_explicit(&sp->eq_gen, 1, memory_order_release);
+}
+
+void bl_sound_eq_process_test(const float *gains_db, size_t band_count, float *samples, size_t sample_count) {
+    if (!samples || sample_count < BL_CHANNELS) return;
+    BlBiquad eq_l[BL_EQ_BANDS];
+    BlBiquad eq_r[BL_EQ_BANDS];
+    int any_nz = 0;
+    for (int b = 0; b < BL_EQ_BANDS; b++) {
+        float db = (gains_db && (size_t)b < band_count) ? gains_db[b] : 0.0f;
+        if (fabsf(db) >= 0.05f) any_nz = 1;
+        biquad_config(&eq_l[b], b, BL_EQ_FREQS[b], db, (float)BL_SAMPLE_RATE);
+        biquad_reset(&eq_l[b]);
+        biquad_config(&eq_r[b], b, BL_EQ_FREQS[b], db, (float)BL_SAMPLE_RATE);
+        biquad_reset(&eq_r[b]);
+    }
+    if (!any_nz) return;
+    size_t frames = sample_count / BL_CHANNELS;
+    for (size_t i = 0; i < frames; i++) {
+        float sl = samples[i * BL_CHANNELS + 0];
+        float sr = samples[i * BL_CHANNELS + 1];
+        for (int b = 0; b < BL_EQ_BANDS; b++) {
+            sl = biquad_step(&eq_l[b], sl);
+            sr = biquad_step(&eq_r[b], sr);
+        }
+        samples[i * BL_CHANNELS + 0] = soft_clip(sl);
+        samples[i * BL_CHANNELS + 1] = soft_clip(sr);
+    }
 }
 
 uint64_t bl_sound_heard_frames(uint64_t handle) {

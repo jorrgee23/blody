@@ -22,6 +22,7 @@ enum PlayerCmd {
     Play { track: SavedTrack }
     TogglePause
     SetVolume { vol: f32 }
+    SetEq { enabled: bool, bands: Vec<f32> }
     Seek { target_ms: u64 }
     Quit
 }
@@ -240,6 +241,8 @@ fn player_worker(
 
     let paused = false
     let cur_vol: f32 = 0.85
+    let cur_eq_enabled = true
+    let cur_eq_bands: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
     loop {
         let cmd = cmds.recv() catch { _ => break }
@@ -249,6 +252,13 @@ fn player_worker(
                 cur_vol = vol
                 if speaker_opt is .Some(sp) {
                     sp.set_volume(vol)
+                }
+            }
+            PlayerCmd.SetEq { enabled, bands } => {
+                cur_eq_enabled = enabled
+                cur_eq_bands = move bands
+                if speaker_opt is .Some(sp) {
+                    sp.set_eq(cur_eq_enabled, cur_eq_bands)
                 }
             }
             PlayerCmd.TogglePause => {
@@ -285,6 +295,7 @@ fn player_worker(
 
                     sp.flush()
                     sp.set_volume(cur_vol)
+                    sp.set_eq(cur_eq_enabled, cur_eq_bands)
                     sp.resume()
                     let bitrate_label = if stream.bitrate >= 1000 { "AAC ${stream.bitrate / 1000} kbps" } else { "AAC" }
                     let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: bitrate_label.clone() })
@@ -309,6 +320,11 @@ fn player_worker(
                                 PlayerCmd.SetVolume { vol } => {
                                     cur_vol = vol
                                     sp.set_volume(vol)
+                                }
+                                PlayerCmd.SetEq { enabled, bands } => {
+                                    cur_eq_enabled = enabled
+                                    cur_eq_bands = move bands
+                                    sp.set_eq(cur_eq_enabled, cur_eq_bands)
                                 }
                                 PlayerCmd.TogglePause => {
                                     paused = !paused
@@ -411,6 +427,11 @@ fn player_worker(
                                         PlayerCmd.SetVolume { vol } => {
                                             cur_vol = vol
                                             sp.set_volume(vol)
+                                        }
+                                        PlayerCmd.SetEq { enabled, bands } => {
+                                            cur_eq_enabled = enabled
+                                            cur_eq_bands = move bands
+                                            sp.set_eq(cur_eq_enabled, cur_eq_bands)
                                         }
                                         PlayerCmd.TogglePause => {
                                             paused = !paused
@@ -526,6 +547,7 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
                 }
             }
         }
+        Page.Settings => {}
         Page.Playlist { index } => {
             if index < s.library.playlists.len() {
                 let pl = s.library.playlists[index]
@@ -607,8 +629,12 @@ pub fn main() -> u8 {
             let t_player = fork { player_worker(player_ch, ui_events) }
             let t_covers = fork { cover_worker(cover_reqs, cover_ready) }
 
-            // Immediately load localized popular albums for Explorar
+            // Immediately load localized popular albums for Explorar and apply saved EQ
             let _ = search_ch.try_send(SearchJob.Explore)
+            let _ = player_ch.try_send(PlayerCmd.SetEq {
+                enabled: state.library.eq.enabled
+                bands: state.library.eq.normalized_bands()
+            })
 
             let runner = ui.app.Runner.open<ui.app.Main, Msg>()
             defer runner.close()
@@ -679,6 +705,9 @@ pub fn main() -> u8 {
                 }
                 if std.mem.take(mut state.pending_volume) is .Some(vol) {
                     let _ = player_ch.try_send(PlayerCmd.SetVolume { vol })
+                }
+                if std.mem.take(mut state.pending_eq) is .Some((eq_on, eq_bands)) {
+                    let _ = player_ch.try_send(PlayerCmd.SetEq { enabled: eq_on, bands: move eq_bands })
                 }
                 if std.mem.take(mut state.pending_seek_ms) is .Some(target_ms) {
                     let _ = player_ch.try_send(PlayerCmd.Seek { target_ms })

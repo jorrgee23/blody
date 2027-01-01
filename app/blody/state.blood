@@ -7,6 +7,7 @@ pub enum Page {
     Liked
     Playlists
     Playlist { index: u64 }
+    Settings
     AlbumDetail { album: SavedAlbum }
     ArtistDetail { artist: SavedArtist }
 }
@@ -59,6 +60,14 @@ pub enum Msg {
     GoSearch
     GoLiked
     GoPlaylists
+    GoSettings
+    EqToggleEnabled
+    EqReset
+    EqSelectPreset { name: str }
+    EqSetBand { index: u64, db: f32 }
+    EqNudgeBand { index: u64, delta_db: f32 }
+    EqSetGroup { group: u64, target_db: f32 }
+    EqNudgeGroup { group: u64, delta_db: f32 }
     OpenPlaylist { index: u64 }
     OpenAlbum { album: SavedAlbum }
     OpenArtist { artist: SavedArtist }
@@ -179,7 +188,59 @@ pub struct State {
     pub pending_toggle_pause: bool = false
     pub pending_volume: Option<f32> = .None
     pub pending_seek_ms: Option<u64> = .None
+    pub pending_eq: Option<(bool, Vec<f32>)> = .None
     pub library_dirty: bool = false
+}
+
+pub fn snap_eq_db(v: f32) -> f32 {
+    let c = std.f32.clamp(v, -12.0, 12.0)
+    let scaled = c * 2.0
+    let rounded = if scaled >= 0.0 { (scaled + 0.5).to_i32() } else { (scaled - 0.5).to_i32() }
+    std.f32.clamp(rounded.to_f32() * 0.5, -12.0, 12.0)
+}
+
+pub fn eq_preset_bands(name: str) -> Vec<f32> {
+    if name == "Graves+" {
+        [7.0, 5.5, 3.0, 0.0, -0.5, 0.5, 1.5, 2.0]
+    } else if name == "Voces" {
+        [-2.0, -1.0, 1.5, 3.5, 4.5, 3.0, 1.0, -1.0]
+    } else if name == "Electrónica" {
+        [6.0, 4.0, 1.0, -1.5, 0.5, 3.0, 4.5, 5.0]
+    } else if name == "Rock" {
+        [4.0, 2.5, -1.0, -1.5, 1.5, 3.5, 4.0, 3.0]
+    } else if name == "Noche" {
+        [3.0, 2.0, 1.0, 0.0, -1.0, -2.5, -3.5, -4.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+fn eq_group_bounds(group: u64) -> (u64, u64) {
+    if group == 0 {
+        (0u64, 2u64)
+    } else if group == 1 {
+        (2u64, 5u64)
+    } else {
+        (5u64, 8u64)
+    }
+}
+
+pub fn eq_group_avg(bands: [f32], group: u64) -> f32 {
+    let (lo, hi) = eq_group_bounds(group)
+    let sum: f32 = 0.0
+    let count: u64 = 0
+    for i in lo..hi {
+        let v: f32 = if i < bands.len() { bands[i] } else { 0.0 }
+        sum += v
+        count += 1
+    }
+    if count == 0 { 0.0 } else { sum / count.to_f32() }
+}
+
+fn push_eq_update(mut s: State, move bands: Vec<f32>) {
+    s.library.eq.bands = bands.clone()
+    s.pending_eq = .Some((s.library.eq.enabled, move bands))
+    s.library_dirty = true
 }
 
 pub fn format_duration(sec: u64) -> str {
@@ -303,6 +364,60 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.GoSearch => s.page = .Search
         Msg.GoLiked => s.page = .Liked
         Msg.GoPlaylists => s.page = .Playlists
+        Msg.GoSettings => s.page = .Settings
+        Msg.EqToggleEnabled => {
+            s.library.eq.enabled = !s.library.eq.enabled
+            let bands = s.library.eq.normalized_bands()
+            push_eq_update(mut s, move bands)
+        }
+        Msg.EqReset => {
+            s.library.eq.preset = "Plano"
+            s.library.eq.enabled = true
+            push_eq_update(mut s, eq_preset_bands("Plano"))
+        }
+        Msg.EqSelectPreset { name } => {
+            let bands = eq_preset_bands(name)
+            s.library.eq.preset = move name
+            s.library.eq.enabled = true
+            push_eq_update(mut s, move bands)
+        }
+        Msg.EqSetBand { index, db } => {
+            if index < sound.EQ_BANDS {
+                let bands = s.library.eq.normalized_bands()
+                bands[index] = snap_eq_db(db)
+                s.library.eq.preset = "Personalizado"
+                push_eq_update(mut s, move bands)
+            }
+        }
+        Msg.EqNudgeBand { index, delta_db } => {
+            if index < sound.EQ_BANDS {
+                let bands = s.library.eq.normalized_bands()
+                bands[index] = snap_eq_db(bands[index] + delta_db)
+                s.library.eq.preset = "Personalizado"
+                push_eq_update(mut s, move bands)
+            }
+        }
+        Msg.EqSetGroup { group, target_db } => {
+            let bands = s.library.eq.normalized_bands()
+            let (lo, hi) = eq_group_bounds(group)
+            let target = snap_eq_db(target_db)
+            for i in lo..hi {
+                bands[i] = target
+            }
+            s.library.eq.preset = "Personalizado"
+            push_eq_update(mut s, move bands)
+        }
+        Msg.EqNudgeGroup { group, delta_db } => {
+            let bands = s.library.eq.normalized_bands()
+            let (lo, hi) = eq_group_bounds(group)
+            let avg = eq_group_avg(bands, group)
+            let target = snap_eq_db(avg + delta_db)
+            for i in lo..hi {
+                bands[i] = target
+            }
+            s.library.eq.preset = "Personalizado"
+            push_eq_update(mut s, move bands)
+        }
         Msg.OpenPlaylist { index } => s.page = .Playlist { index }
         Msg.OpenAlbum { album } => {
             s.album_tracks = []

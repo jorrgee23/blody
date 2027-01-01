@@ -105,3 +105,34 @@ test "TogglePlay starts fallback track and mini_mode toggles cleanly" {
     assert(!s.mini_mode)
     assert(s.win_w == 1280.0 && s.win_h == 800.0)
 }
+
+test "library eq defaults on legacy json and roundtrips custom bands" {
+    let legacy = "{\"liked\":[],\"recent\":[],\"playlists\":[]}"
+    let decoded_old = std.json.decode<Library>(legacy)?
+    assert(decoded_old.eq.enabled)
+    assert(decoded_old.eq.preset == "Plano")
+    assert(decoded_old.eq.normalized_bands().len() == 8)
+
+    let s = State {}
+    on(mut s, Msg.GoSettings, mut ui.Cmds.new<Msg>())
+    assert(s.page == .Settings)
+
+    on(mut s, Msg.EqSelectPreset { name: "Graves+" }, mut ui.Cmds.new<Msg>())
+    assert(s.library.eq.preset == "Graves+")
+    assert(s.library.eq.bands[0] == 7.0)
+    assert(s.library_dirty)
+    assert(s.pending_eq.is_some())
+
+    on(mut s, Msg.EqSetGroup { group: 0, target_db: 9.0 }, mut ui.Cmds.new<Msg>())
+    assert(s.library.eq.preset == "Personalizado")
+    assert(eq_group_avg(s.library.eq.bands, 0) > 8.5)
+
+    let raw = std.json.encode(s.library)
+    let round = std.json.decode<Library>(raw)?
+    assert(round.eq.preset == "Personalizado")
+    assert(round.eq.normalized_bands()[0] > 8.5)
+
+    on(mut s, Msg.EqReset, mut ui.Cmds.new<Msg>())
+    assert(s.library.eq.preset == "Plano")
+    assert(s.library.eq.bands[0] == 0.0)
+}

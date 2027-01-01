@@ -221,3 +221,22 @@ pub fn icon_expand(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
         c.line(pt(s * 0.18, s * 0.82), pt(s * 0.46, s * 0.54), st)
     }
 }
+
+/// Crisp centered Settings gear wheel icon.
+pub fn icon_settings(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let cx = s * 0.5
+        let cy = s * 0.5
+        let ring_st = ui.canvas.StrokeStyle { width: s * 0.14, ink: color, caps: 0u32 }
+        let tooth_st = ui.canvas.StrokeStyle { width: s * 0.15, ink: color, caps: 0u32 }
+        c.arc(pt(cx, cy), s * 0.24, 0.0, std.f32.TAU, ring_st)
+        for i in 0..8 {
+            let ang = i.to_f32() * (std.f32.TAU / 8.0)
+            let (sn, cs) = std.f32.sin_cos(ang)
+            let r0 = s * 0.28
+            let r1 = s * 0.45
+            c.line(pt(cx + cs * r0, cy + sn * r0), pt(cx + cs * r1, cy + sn * r1), tooth_st)
+        }
+    }
+}

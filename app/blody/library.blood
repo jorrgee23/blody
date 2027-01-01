@@ -16,11 +16,28 @@ pub struct Playlist {
     pub tracks: Vec<SavedTrack>
 }
 
+@derive(std.Json, Eq)
+pub struct EqSettings {
+    pub enabled: bool = true
+    pub preset: str = "Plano"
+    pub bands: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+}
+
+pub fn EqSettings.normalized_bands(eq: EqSettings) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..sound.EQ_BANDS {
+        let v: f32 = if i < eq.bands.len() { eq.bands[i] } else { 0.0 }
+        out.push(std.f32.clamp(v, -12.0, 12.0))
+    }
+    out
+}
+
 @derive(std.Json)
 pub struct Library {
     pub liked: Vec<SavedTrack> = []
     pub recent: Vec<SavedTrack> = []
     pub playlists: Vec<Playlist> = []
+    pub eq: EqSettings = EqSettings {}
 }
 
 pub fn SavedTrack.from_yt(t: ytmusic.Track) -> SavedTrack {

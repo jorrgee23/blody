@@ -1,0 +1,412 @@
+namespace blody
+
+fn format_db(db: f32) -> str {
+    let snapped = snap_eq_db(db)
+    let tenths_i = if snapped >= 0.0 {
+        (snapped * 10.0 + 0.5).to_i32()
+    } else {
+        (snapped * 10.0 - 0.5).to_i32()
+    }
+    let abs_t = if tenths_i < 0 { -tenths_i } else { tenths_i }
+    let whole = abs_t / 10
+    let frac = abs_t % 10
+    if tenths_i > 0 {
+        "+$whole.$frac dB"
+    } else if tenths_i < 0 {
+        "-$whole.$frac dB"
+    } else {
+        "0.0 dB"
+    }
+}
+
+fn format_db_short(db: f32) -> str {
+    let snapped = snap_eq_db(db)
+    let tenths_i = if snapped >= 0.0 {
+        (snapped * 10.0 + 0.5).to_i32()
+    } else {
+        (snapped * 10.0 - 0.5).to_i32()
+    }
+    let abs_t = if tenths_i < 0 { -tenths_i } else { tenths_i }
+    let whole = abs_t / 10
+    let frac = abs_t % 10
+    if tenths_i > 0 {
+        "+$whole.$frac"
+    } else if tenths_i < 0 {
+        "-$whole.$frac"
+    } else {
+        "0.0"
+    }
+}
+
+fn db_from_vertical_ratio(ratio_top_down: f32) -> f32 {
+    let r = 1.0 - std.f32.clamp(ratio_top_down, 0.0, 1.0)
+    snap_eq_db(r * 24.0 - 12.0)
+}
+
+fn draw_filled_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, radius: f32, ink: ui.Color) {
+    let segs: u64 = 36
+    let center = pt(cx, cy)
+    for i in 0..segs {
+        let a0 = i.to_f32() * (std.f32.TAU / segs.to_f32())
+        let a1 = (i + 1).to_f32() * (std.f32.TAU / segs.to_f32())
+        let (s0, c0) = std.f32.sin_cos(a0)
+        let (s1, c1) = std.f32.sin_cos(a1)
+        c.tri_solid(
+            center,
+            pt(cx + c0 * radius, cy + s0 * radius),
+            pt(cx + c1 * radius, cy + s1 * radius),
+            ink,
+            0u32,
+        )
+    }
+}
+
+/// Circular rotary wheel for quick Bass / Mid / Treble adjustment inside a sharp 0px card.
+fn draw_eq_knob(
+    mut v: ui.View<Msg>,
+    label: str,
+    sub: str,
+    group: u64,
+    cur_db: f32,
+    enabled: bool,
+) {
+    let st_card = v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 0.0
+        radius: 0.0
+        pad: ui.Insets.all(16.0)
+    })
+    let st_lbl = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
+    let st_sub = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
+    let st_val = v.style(ui.Style {
+        color: .Some(if enabled { c_bone() } else { c_dim() })
+        font: font_mono()
+    })
+    let st_nudge = v.style(ui.Style {
+        bg: .Some(c_surface_hover())
+        hover_bg: .Some(c_track_bg())
+        border_w: 0.0
+        radius: 0.0
+        color: .Some(c_fg())
+        font: font_mono()
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    })
+
+    let disp_db = std.f32.clamp(v.spring("eq_knob_$group", cur_db, motion.SWIFT), -12.0, 12.0)
+    let active_ink = if enabled { c_crimson_bright() } else { c_dim() }
+    let needle_ink = if enabled { c_soft_white() } else { c_muted() }
+    let track_ink = c_track_bg()
+    let dial_bg = c_bg()
+    let dial_ring = ui.Color.srgb(255, 255, 255, 0.08)
+    let tick_ink = c_dim()
+    let tick_zero = c_bone()
+
+    let pi = std.f32.PI
+    let a_min = 0.75 * pi
+    let a_max = 2.25 * pi
+    let a_zero = 1.50 * pi
+    let t = (disp_db + 12.0) / 24.0
+    let a_cur = a_min + t * (a_max - a_min)
+
+    let arc_a0 = if a_cur < a_zero { a_cur } else { a_zero }
+    let arc_a1 = if a_cur < a_zero { a_zero } else { a_cur }
+    let has_arc = (arc_a1 - arc_a0) > 0.02
+
+    let dial_sz: f32 = 112.0
+
+    v.col("eq_kc_$group", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st_card }) { mut v =>
+        v.stack("eq_kw_$group", ui.Box { w: .Fixed { pt: dial_sz }, h: .Fixed { pt: dial_sz } }) { mut v =>
+            v.canvas("eq_kv_$group", ui.Size.new(dial_sz, dial_sz)) { mut c, _ =>
+                let cx = dial_sz * 0.5
+                let cy = dial_sz * 0.5
+                let outer_r: f32 = 43.0
+                let inner_r: f32 = 33.0
+
+                // 11 perimeter ticks around the 270° sweep (center 0 dB tick taller in Warm Bone)
+                for i in 0..11 {
+                    let tf = i.to_f32() / 10.0
+                    let ang = a_min + tf * (a_max - a_min)
+                    let (sn, cs) = std.f32.sin_cos(ang)
+                    let is_zero = i == 5
+                    let r0: f32 = 49.0
+                    let r1: f32 = if is_zero { 55.0 } else { 52.5 }
+                    let tk_st = ui.canvas.StrokeStyle {
+                        width: if is_zero { 2.0 } else { 1.2 }
+                        ink: if is_zero { tick_zero } else { tick_ink }
+                        caps: 0u32
+                    }
+                    c.line(pt(cx + cs * r0, cy + sn * r0), pt(cx + cs * r1, cy + sn * r1), tk_st)
+                }
+
+                // Base 270° arc track
+                let st_bg_arc = ui.canvas.StrokeStyle { width: 4.0, ink: track_ink, caps: 0u32 }
+                c.arc(pt(cx, cy), outer_r, a_min, a_max, st_bg_arc)
+
+                // Active dB arc from 12 o'clock to current pointer
+                if has_arc {
+                    let st_val_arc = ui.canvas.StrokeStyle { width: 4.5, ink: active_ink, caps: 0u32 }
+                    c.arc(pt(cx, cy), outer_r, arc_a0, arc_a1, st_val_arc)
+                }
+
+                // Circular inner wheel body + subtle rim
+                draw_filled_circle(mut c, cx, cy, inner_r, dial_bg)
+                let st_rim = ui.canvas.StrokeStyle { width: 1.0, ink: dial_ring, caps: 0u32 }
+                c.arc(pt(cx, cy), inner_r, 0.0, std.f32.TAU, st_rim)
+
+                // Crisp radial pointer line
+                let (ns, nc) = std.f32.sin_cos(a_cur)
+                let st_needle = ui.canvas.StrokeStyle { width: 2.5, ink: needle_ink, caps: 0u32 }
+                c.line(pt(cx + nc * 10.0, cy + ns * 10.0), pt(cx + nc * 30.0, cy + ns * 30.0), st_needle)
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Wheel { dy, .. } => {
+                        let d: f32 = if dy < 0.0 { 1.0 } else { -1.0 }
+                        ui.Reply.Send(Msg.EqNudgeGroup { group, delta_db: d })
+                    }
+                    .Down { button: .Left, clicks } => {
+                        if clicks >= 2 {
+                            ui.Reply.Send(Msg.EqSetGroup { group, target_db: 0.0 })
+                        } else if ev.rect.h > 1.0 {
+                            ui.Reply.Send(Msg.EqSetGroup { group, target_db: db_from_vertical_ratio(ev.y / ev.rect.h) })
+                        } else {
+                            ui.Reply.Take
+                        }
+                    }
+                    _ => ui.Reply.Pass
+                }
+            }
+            v.on_drag { e =>
+                match e.kind {
+                    .Cancel => .None
+                    _ => .Some(Msg.EqSetGroup { group, target_db: db_from_vertical_ratio(e.ratio_y()) })
+                }
+            }
+        }
+
+        v.col("eq_ki_$group", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            v.text("eq_kl_$group", label, st_lbl)
+            v.text("eq_ks_$group", sub, st_sub)
+        }
+        v.text("eq_kt_$group", format_db(cur_db), st_val)
+
+        v.row("eq_kb_$group", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.row("eq_km_$group", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st_nudge }) { mut v =>
+                v.on_click(Msg.EqNudgeGroup { group, delta_db: -1.5 })
+                v.text("eq_kmt_$group", "−", st_nudge)
+            }
+            v.row("eq_kz_$group", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st_nudge }) { mut v =>
+                v.on_click(Msg.EqSetGroup { group, target_db: 0.0 })
+                v.text("eq_kzt_$group", "0", st_nudge)
+            }
+            v.row("eq_kp_$group", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st_nudge }) { mut v =>
+                v.on_click(Msg.EqNudgeGroup { group, delta_db: 1.5 })
+                v.text("eq_kpt_$group", "+", st_nudge)
+            }
+        }
+    }
+}
+
+/// Straight-edge vertical frequency slider with a crisp square handle (0px radius).
+fn draw_eq_fader(
+    mut v: ui.View<Msg>,
+    index: u64,
+    freq_lbl: str,
+    role_lbl: str,
+    cur_db: f32,
+    enabled: bool,
+) {
+    let track_h: f32 = 164.0
+    let thumb_sz: f32 = 14.0
+    let pad_y: f32 = thumb_sz * 0.5
+    let travel = track_h - thumb_sz
+    let mid_y = track_h * 0.5
+
+    let disp_db = std.f32.clamp(v.spring("eq_band_$index", cur_db, motion.SWIFT), -12.0, 12.0)
+    let ratio = (disp_db + 12.0) / 24.0
+    let thumb_top = std.f32.clamp(pad_y + (1.0 - ratio) * travel - thumb_sz * 0.5, 0.0, travel)
+    let handle_cy = thumb_top + thumb_sz * 0.5
+
+    let fill_top = if handle_cy < mid_y { handle_cy } else { mid_y }
+    let fill_bot = if handle_cy < mid_y { mid_y } else { handle_cy }
+    let fill_h = fill_bot - fill_top
+
+    let st_db = v.style(ui.Style {
+        color: .Some(if enabled { c_bone() } else { c_dim() })
+        font: font_mono()
+    })
+    let st_freq = v.style(ui.Style { color: .Some(c_fg()), font: font_small() })
+    let st_role = v.style(ui.Style { color: .Some(c_dim()), font: font_caps() })
+    let st_rail = v.style(ui.Style { bg: .Some(c_track_bg()), radius: 0.0 })
+    let st_zero = v.style(ui.Style { bg: .Some(c_hairline()), radius: 0.0 })
+    let st_fill = v.style(ui.Style {
+        bg: .Some(if enabled { c_crimson_bright() } else { c_dim() })
+        radius: 0.0
+    })
+    let st_thumb = v.style(ui.Style {
+        bg: .Some(if enabled { c_soft_white() } else { c_muted() })
+        border_w: 0.0
+        radius: 0.0
+    })
+
+    v.col("eq_fc_$index", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.text("eq_fd_$index", format_db_short(cur_db), st_db)
+
+        v.stack("eq_fs_$index", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: track_h } }) { mut v =>
+            // Center 0 dB hairline
+            v.col("eq_fz_w_$index", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                v.decorative()
+                v.rect("eq_fz_$index", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_zero })
+            }
+            // Straight vertical rail
+            v.row("eq_fr_w_$index", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+                v.decorative()
+                v.rect("eq_fr_$index", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: st_rail })
+            }
+            // Active straight bar from 0 dB midpoint to square thumb
+            if fill_h > 0.5 {
+                v.col("eq_fa_w_$index", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    pad: ui.Insets { left: 0.0, top: fill_top, right: 0.0, bottom: 0.0, specified: true }
+                }) { mut v =>
+                    v.decorative()
+                    v.rect("eq_fa_$index", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: fill_h }, style: st_fill })
+                }
+            }
+            // Crisp square thumb (0px radius)
+            v.col("eq_ft_w_$index", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                pad: ui.Insets { left: 0.0, top: thumb_top, right: 0.0, bottom: 0.0, specified: true }
+            }) { mut v =>
+                v.decorative()
+                v.rect("eq_ft_$index", ui.Box { w: .Fixed { pt: thumb_sz }, h: .Fixed { pt: thumb_sz }, style: st_thumb })
+            }
+
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Wheel { dy, .. } => {
+                        let d: f32 = if dy < 0.0 { 1.0 } else { -1.0 }
+                        ui.Reply.Send(Msg.EqNudgeBand { index, delta_db: d })
+                    }
+                    .Down { button: .Left, clicks } => {
+                        if clicks >= 2 {
+                            ui.Reply.Send(Msg.EqSetBand { index, db: 0.0 })
+                        } else if ev.rect.h > 1.0 {
+                            ui.Reply.Send(Msg.EqSetBand { index, db: db_from_vertical_ratio(ev.y / ev.rect.h) })
+                        } else {
+                            ui.Reply.Take
+                        }
+                    }
+                    _ => ui.Reply.Pass
+                }
+            }
+            v.on_drag { e =>
+                match e.kind {
+                    .Cancel => .None
+                    _ => .Some(Msg.EqSetBand { index, db: db_from_vertical_ratio(e.ratio_y()) })
+                }
+            }
+        }
+
+        v.col("eq_fl_$index", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            v.text("eq_ff_$index", freq_lbl, st_freq)
+            v.text("eq_frl_$index", role_lbl, st_role)
+        }
+    }
+}
+
+pub fn draw_settings_page(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
+    let eq = s.library.eq
+    let bands = eq.normalized_bands()
+    let st_h1 = v.style(ui.Style { color: .Some(c_fg()), font: font_h1() })
+    let st_sec = v.style(ui.Style { color: .Some(c_dim()), font: font_caps() })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
+    let st_panel = v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 0.0
+        radius: 0.0
+        pad: ui.Insets.all(20.0)
+    })
+    let st_scale = v.style(ui.Style { color: .Some(c_dim()), font: font_mono() })
+
+    let knob_cols: Vec<ui.GridTrack> = [
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+    ]
+    let fader_cols: Vec<ui.GridTrack> = [
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+        ui.GridTrack.Fr { n: 1.0 },
+    ]
+    let presets: Vec<str> = ["Plano", "Graves+", "Voces", "Electrónica", "Rock", "Noche"]
+    let freq_labels: Vec<str> = ["60 Hz", "150 Hz", "400 Hz", "1 kHz", "2.5 kHz", "6 kHz", "12 kHz", "16 kHz"]
+    let role_labels: Vec<str> = ["Sub", "Grave", "Cuerpo", "Voz", "Pres.", "Brillo", "Aire", "Detalle"]
+
+    draw_header_band(mut v, "st_hdr", accent) { mut v =>
+        v.row("st_hdr_r", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("st_hdr_t", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("st_h1", "Ajustes", st_h1)
+                v.text("st_sub", "Ecualizador de audio en tiempo real  •  Perfil: ${eq.preset}", st_muted)
+            }
+            let toggle_lbl = if eq.enabled { "EQ ACTIVADO" } else { "EQ APAGADO" }
+            v.button_box("eq_toggle", toggle_lbl, .Hug, .Hug, btn_style(mut v, eq.enabled, accent), Msg.EqToggleEnabled)
+            v.button_box("eq_reset", "Restablecer", .Hug, .Hug, btn_style(mut v, false, accent), Msg.EqReset)
+        }
+    }
+
+    v.scroll("st_scroll", ui.Box { w: .Fill, h: .Fill, gap: 20.0, pad: ui.Insets.xy(24.0, 18.0) }) { mut v =>
+        // Quick Presets Row (strictly 0px straight-edge buttons)
+        v.col("eq_pre_sec", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.text("eq_pre_h", "PERFILES RÁPIDOS", st_sec)
+            v.row("eq_pre_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                for i in 0..presets.len() {
+                    let pname = presets[i]
+                    let is_act = eq.preset == pname && eq.enabled
+                    v.button_box("eq_p_$i", pname, .Hug, .Hug, btn_style(mut v, is_act, accent), Msg.EqSelectPreset { name: pname.clone() })
+                }
+            }
+        }
+
+        // Quick Tone Control (Circular Rotary Wheels for Graves / Medios / Agudos)
+        v.col("eq_knob_sec", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("eq_knob_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+                v.text("eq_knob_h", "CONTROL RÁPIDO", st_sec)
+                v.text("eq_knob_hint", "Arrastra arriba/abajo, usa la rueda o doble clic para poner a 0 dB", st_muted)
+            }
+            v.grid("eq_knob_grid", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, knob_cols) { mut v =>
+                draw_eq_knob(mut v, "GRAVES", "Potencia y subgraves", 0, eq_group_avg(bands, 0), eq.enabled)
+                draw_eq_knob(mut v, "MEDIOS", "Voces e instrumentos", 1, eq_group_avg(bands, 1), eq.enabled)
+                draw_eq_knob(mut v, "AGUDOS", "Claridad y brillo", 2, eq_group_avg(bands, 2), eq.enabled)
+            }
+        }
+
+        // 8-Band Precision Frequency Faders (strictly straight lines & square thumbs)
+        v.col("eq_band_sec", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.text("eq_band_h", "FRECUENCIAS (8 BANDAS)", st_sec)
+            v.row("eq_band_panel", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, style: st_panel }) { mut v =>
+                // Left dB reference scale aligned vertically with the fader rails
+                v.col("eq_scale", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 164.0 }, justify: .SpaceBetween, align: .End }) { mut v =>
+                    v.text("eq_sc_top", "+12", st_scale)
+                    v.text("eq_sc_mid", "0", st_scale)
+                    v.text("eq_sc_bot", "-12", st_scale)
+                }
+                v.grid("eq_fader_grid", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, fader_cols) { mut v =>
+                    for i in 0..sound.EQ_BANDS {
+                        draw_eq_fader(mut v, i, freq_labels[i], role_labels[i], bands[i], eq.enabled)
+                    }
+                }
+            }
+        }
+    }
+}

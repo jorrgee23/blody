@@ -393,6 +393,26 @@ fn draw_sidebar(s: State, accent: ThemeColor, logo_id: ui.ImageId, mut v: ui.Vie
         v.button_box("nav_explore", "Explorar", .Fill, .Hug, nav_style(mut v, s.page == .Explore), Msg.GoExplore)
         v.button_box("nav_playlists", "Mis listas", .Fill, .Hug, nav_style(mut v, is_playlists), Msg.GoPlaylists)
 
+        let is_settings = s.page == .Settings
+        let st_nav_set = v.style(ui.Style {
+            bg: .Some(if is_settings { c_bone() } else { ui.Color.clear() })
+            hover_bg: .Some(if is_settings { c_soft_white() } else { c_surface_hover() })
+            border_w: 0.0
+            radius: 0.0
+            pad: ui.Insets.xy(14.0, 10.0)
+            animate: true
+            transition: .Curve(motion.SWIFT.enter)
+        })
+        let st_nav_set_lbl = v.style(ui.Style {
+            color: .Some(if is_settings { c_obsidian() } else { c_muted() })
+            font: if is_settings { font_bold() } else { ui.Font { size_pt: 13.0 } }
+        })
+        v.row("nav_settings", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_nav_set }) { mut v =>
+            v.on_click(Msg.GoSettings)
+            icon_settings(mut v, "nav_set_ic", 15.0, if is_settings { c_obsidian() } else { c_muted() })
+            v.text("nav_set_t", "Ajustes", st_nav_set_lbl)
+        }
+
         if s.library.playlists.len() > 0 {
             v.text("pl_side_hdr", "LISTAS", st_sec)
             v.scroll("pl_side_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
@@ -927,6 +947,11 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                     }
                 }
             }
+            Page.Settings => {
+                v.col("pg_settings", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_page }) { mut v =>
+                    draw_settings_page(s, accent, mut v)
+                }
+            }
         }
     }
 }
@@ -1207,6 +1232,7 @@ fn draw_shortcuts_overlay(s: State, accent: ThemeColor, keys_t: f32, mut v: ui.V
                 ("S  /  R", "Aleatorio / Repetir"),
                 ("Ctrl + L  o  /", "Ir a Búsqueda"),
                 ("Ctrl + 1 / 2 / 3 / 4", "Búsqueda / Me gustas / Explorar / Listas"),
+                ("E  /  Ctrl + 5", "Ajustes y ecualizador"),
                 ("P", "Reproductor grande"),
                 ("L", "Letra en tiempo real (en vista grande)"),
                 ("?", "Mostrar u ocultar atajos"),
@@ -1237,6 +1263,7 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
     v.key(ui.KeyIn.Char { ch: 50 }, ctrl, Msg.GoLiked)
     v.key(ui.KeyIn.Char { ch: 51 }, ctrl, Msg.GoExplore)
     v.key(ui.KeyIn.Char { ch: 52 }, ctrl, Msg.GoPlaylists)
+    v.key(ui.KeyIn.Char { ch: 53 }, ctrl, Msg.GoSettings)
     v.key(ui.KeyIn.Escape, none, Msg.CloseOverlay)
 
     if !typing_page {
@@ -1244,6 +1271,7 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
         v.key(ui.KeyIn.Left, none, Msg.SeekRelative { delta_sec: -5 })
         v.key(ui.KeyIn.Right, none, Msg.SeekRelative { delta_sec: 5 })
         v.key(ui.KeyIn.Char { ch: 47 }, none, Msg.GoSearch)
+        v.key(ui.KeyIn.Char { ch: 101 }, none, Msg.GoSettings)
         v.key(ui.KeyIn.Char { ch: 109 }, none, Msg.ToggleMute)
         v.key(ui.KeyIn.Char { ch: 115 }, none, Msg.ToggleShuffle)
         v.key(ui.KeyIn.Char { ch: 114 }, none, Msg.ToggleRepeat)
