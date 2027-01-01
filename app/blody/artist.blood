@@ -211,6 +211,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                     }
                                     v.text("ar_td_${ai}_$ti", format_duration(t.duration_sec), st_num)
                                     draw_like_btn(mut v, "ar_tl_${ai}_$ti", liked, accent, t, 28.0)
+                                    draw_track_more_btn(mut v, "ar_tm_${ai}_$ti", t, 28.0)
                                 }
                             }
                         }

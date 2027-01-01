@@ -4,6 +4,7 @@ enum SearchJob {
     Songs { seq: u64, query: str }
     Explore
     AlbumTracks { album: SavedAlbum }
+    Category { category: Category }
     Quit
 }
 
@@ -125,6 +126,73 @@ fn search_worker(
                     }
                 }
                 let _ = events.try_send(Msg.AlbumTracksLoaded { browse_id: album.browse_id, tracks: move out })
+            }
+            SearchJob.Category { category } => {
+                let s_res = try { ytmusic.search_songs(category.songs_query, locale)? }
+                let tracks: Vec<SavedTrack> = []
+                if move s_res is .Ok(raw_tracks) {
+                    for i in 0..raw_tracks.len() {
+                        tracks.push(SavedTrack.from_yt(raw_tracks[i]))
+                    }
+                }
+                let _ = events.try_send(Msg.CategoryTracksLoaded { category_id: category.id.clone(), tracks: move tracks })
+
+                let a_res = try { ytmusic.search_albums(category.albums_query, locale)? }
+                let albums: Vec<SavedAlbum> = []
+                if move a_res is .Ok(raw_albums) {
+                    let lim = if raw_albums.len() < 8 { raw_albums.len() } else { 8 }
+                    for i in 0..lim {
+                        albums.push(SavedAlbum.from_yt(raw_albums[i]))
+                    }
+                }
+                let _ = events.try_send(Msg.CategoryAlbumsLoaded { category_id: category.id.clone(), albums: move albums })
+            }
+        }
+    }
+}
+
+fn cat_cov_worker(
+    locale: ytmusic.Locale,
+    triggers: std.sync.Channel<bool>,
+    events: std.sync.Channel<Msg>,
+) needs { http.Client } {
+    loop {
+        let go = triggers.recv() catch { _ => break }
+        if !go {
+            break
+        }
+        let cats = default_categories()
+        for i in 0..cats.len() {
+            if triggers.try_recv() is .Ok(next_go) {
+                if !next_go {
+                    return
+                }
+            }
+            let cat = cats[i]
+            let url = ""
+            if (try { ytmusic.search_albums(cat.albums_query, locale)? }) is .Ok(albs) {
+                for j in 0..albs.len() {
+                    if !albs[j].thumb_url.is_empty() {
+                        url = albs[j].thumb_url.clone()
+                        break
+                    }
+                }
+            }
+            if url.is_empty() {
+                if (try { ytmusic.search_songs(cat.songs_query, locale)? }) is .Ok(ts) {
+                    for j in 0..ts.len() {
+                        if !ts[j].thumb_url.is_empty() {
+                            url = ts[j].thumb_url.clone()
+                            break
+                        }
+                    }
+                }
+            }
+            if !url.is_empty() {
+                let _ = events.try_send(Msg.CategoryCoverLoaded {
+                    category_id: cat.id.clone()
+                    thumb_url: move url
+                })
             }
         }
     }
@@ -631,6 +699,14 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
                 covers.queue_missing(s.album_tracks[i].thumb_url, req_ch)
             }
         }
+        Page.CategoryDetail { category: _ } => {
+            for i in 0..s.category_albums.len() {
+                covers.queue_missing(s.category_albums[i].thumb_url, req_ch)
+            }
+            for i in 0..s.category_tracks.len() {
+                covers.queue_missing(s.category_tracks[i].thumb_url, req_ch)
+            }
+        }
         Page.ArtistDetail { artist } => {
             if s.artist_profile is .Some(p) {
                 covers.queue_missing(p.thumb_url, req_ch)
@@ -644,6 +720,12 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
             }
         }
         Page.Search => {
+            if s.query.trim().is_empty() {
+                for i in 0..s.category_covers.len() {
+                    let (_, url) = s.category_covers[i]
+                    covers.queue_missing(url, req_ch)
+                }
+            }
             if s.search_artist is .Some(sa) {
                 covers.queue_missing(sa.thumb_url, req_ch)
             }
@@ -664,9 +746,9 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
         Page.Playlists => {
             for i in 0..s.library.playlists.len() {
                 let pl = s.library.playlists[i]
-                let n = if pl.tracks.len() < 4 { pl.tracks.len() } else { 4 }
-                for j in 0..n {
-                    covers.queue_missing(pl.tracks[j].thumb_url, req_ch)
+                let urls = playlist_mosaic_urls(pl.tracks)
+                for j in 0..urls.len() {
+                    covers.queue_missing(urls[j], req_ch)
                 }
             }
         }
@@ -737,6 +819,8 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move cover_reqs)
         let cover_ready: std.sync.Channel<CoverReady> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move cover_ready)
+        let cat_cov_ch: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move cat_cov_ch)
 
         let _ = WinCtrl.prepare_platform()
         let locale = detect_locale()
@@ -770,12 +854,14 @@ pub fn main() -> u8 {
             elapsed_ms: safe_elapsed
             duration_ms: init_sess.duration_ms
             queue: init_sess.queue.clone()
+            up_next: init_sess.up_next.clone()
             queue_index: safe_q_idx
             volume: if init_sess.muted { 0.0 } else { init_vol }
             prev_volume: if init_vol > 0.01 { init_vol } else { 0.85 }
             muted: init_sess.muted
             shuffle: init_sess.shuffle
             repeat: init_sess.repeat
+            category_covers_requested: true
             player_status: if has_restored { "Pausado" } else { "Listo" }
         }
         let covers_dir = cover_cache_dir()
@@ -795,9 +881,11 @@ pub fn main() -> u8 {
             let t_preload = fork { preload_worker(locale, preload_req_ch, preload_ready_ch) }
             let t_player = fork { player_worker(locale, player_ch, preload_ready_ch, ui_events) }
             let t_covers = fork { cover_worker(covers_dir, cover_reqs, cover_ready) }
+            let t_cat_cov = fork { cat_cov_worker(locale, cat_cov_ch, ui_events) }
 
-            // Immediately load localized popular albums for Explorar and apply saved EQ / volume
+            // Immediately load localized popular albums for Explorar, category covers, and apply saved EQ / volume
             let _ = search_ch.try_send(SearchJob.Explore)
+            let _ = cat_cov_ch.try_send(true)
             let _ = player_ch.try_send(PlayerCmd.SetVolume { vol: state.volume })
             let _ = player_ch.try_send(PlayerCmd.SetEq {
                 enabled: state.library.eq.enabled
@@ -883,11 +971,18 @@ pub fn main() -> u8 {
                     state.pending_explore_reload = false
                     let _ = search_ch.try_send(SearchJob.Explore)
                 }
+                if state.pending_category_covers {
+                    state.pending_category_covers = false
+                    let _ = cat_cov_ch.try_send(true)
+                }
                 if std.mem.take(mut state.pending_search) is .Some((seq, q)) {
                     let _ = search_ch.try_send(SearchJob.Songs { seq, query: move q })
                 }
                 if std.mem.take(mut state.pending_album_load) is .Some(album) {
                     let _ = search_ch.try_send(SearchJob.AlbumTracks { album: move album })
+                }
+                if std.mem.take(mut state.pending_category_load) is .Some(category) {
+                    let _ = search_ch.try_send(SearchJob.Category { category: move category })
                 }
                 if std.mem.take(mut state.pending_artist_load) is .Some(artist) {
                     let _ = artist_ch.try_send(ArtistJob.Load { artist: move artist })
@@ -903,27 +998,45 @@ pub fn main() -> u8 {
                     }
                     let _ = player_ch.try_send(PlayerCmd.Play { track: move track, start_ms: start_ms })
                 }
-                if state.playing && state.queue.len() > 1 && !state.shuffle {
-                    let next_i = (state.queue_index + 1) % state.queue.len()
-                    let next_t = state.queue[next_i]
-                    if !next_t.id.is_empty() && next_t.id != last_preloaded_id {
-                        last_preloaded_id = next_t.id.clone()
-                        let _ = preload_req_ch.try_send(next_t.clone())
+                if state.playing {
+                    if !state.up_next.is_empty() {
+                        let next_t = state.up_next[0]
+                        if !next_t.id.is_empty() && next_t.id != last_preloaded_id {
+                            last_preloaded_id = next_t.id.clone()
+                            let _ = preload_req_ch.try_send(next_t.clone())
+                        }
+                    } else if state.queue.len() > 1 && !state.shuffle {
+                        let next_i = (state.queue_index + 1) % state.queue.len()
+                        let next_t = state.queue[next_i]
+                        if !next_t.id.is_empty() && next_t.id != last_preloaded_id {
+                            last_preloaded_id = next_t.id.clone()
+                            let _ = preload_req_ch.try_send(next_t.clone())
+                        }
                     }
                 }
                 let media_key = if state.now_playing is .Some(np) {
-                    "${np.id}|${if state.playing { "1" } else { "0" }}|${state.duration_ms}"
+                    "${np.id}|${if state.playing { "1" } else { "0" }}|${state.duration_ms}|${state.seek_epoch}"
                 } else {
-                    "idle|0|0"
+                    "idle|0|0|0"
                 }
                 if media_key != last_media_key {
                     last_media_key = media_key
                     if state.now_playing is .Some(np) {
+                        let art_uri = if !state.native_win_controls && !np.thumb_url.is_empty() {
+                            let cp = cover_cache_path(covers_dir, np.thumb_url)
+                            if (std.sys.Fs.exists(cp) catch { _ => false }) {
+                                "file://$cp"
+                            } else {
+                                np.thumb_url.clone()
+                            }
+                        } else {
+                            np.thumb_url.clone()
+                        }
                         MediaCtrl.update(
                             std.bytes.of_str(np.title),
                             std.bytes.of_str(np.artist),
                             std.bytes.of_str(np.album),
-                            std.bytes.of_str(np.thumb_url),
+                            std.bytes.of_str(art_uri),
                             state.duration_ms,
                             state.elapsed_ms,
                             if state.playing { 1u32 } else { 0u32 },
@@ -1008,12 +1121,14 @@ pub fn main() -> u8 {
             let _ = preload_req_ch.try_send(SavedTrack { id: "", title: "", artist: "", album: "", duration_sec: 0, thumb_url: "" })
             let _ = player_ch.try_send(PlayerCmd.Quit)
             let _ = cover_reqs.try_send("")
+            let _ = cat_cov_ch.try_send(false)
             let _ = t_search.join()
             let _ = t_artist.join()
             let _ = t_lyrics.join()
             let _ = t_preload.join()
             let _ = t_player.join()
             let _ = t_covers.join()
+            let _ = t_cat_cov.join()
         }
     }
     0

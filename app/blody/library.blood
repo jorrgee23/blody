@@ -38,6 +38,7 @@ pub struct PlaybackSession {
     pub elapsed_ms: u64 = 0
     pub duration_ms: u64 = 0
     pub queue: Vec<SavedTrack> = []
+    pub up_next: Vec<SavedTrack> = []
     pub queue_index: u64 = 0
     pub volume: f32 = 0.85
     pub muted: bool = false
@@ -170,6 +171,36 @@ pub fn Library.record_recent(mut lib: Library, track: SavedTrack) {
         }
     }
     lib.recent = move next
+}
+
+pub fn playlist_mosaic_urls(tracks: [SavedTrack]) -> Vec<str> {
+    let unique: Vec<str> = []
+    for i in 0..tracks.len() {
+        let u = tracks[i].thumb_url.trim()
+        if u.is_empty() {
+            continue
+        }
+        let seen = false
+        for j in 0..unique.len() {
+            if unique[j] == u {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            unique.push(u)
+            if unique.len() >= 4 {
+                break
+            }
+        }
+    }
+    if unique.len() >= 4 {
+        unique
+    } else if unique.len() >= 1 {
+        [unique[0].clone()]
+    } else {
+        []
+    }
 }
 
 pub fn Library.create_playlist(mut lib: Library, name: str) -> u64 {

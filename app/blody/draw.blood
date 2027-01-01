@@ -25,7 +25,9 @@ fn font_caps() -> ui.Font { ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, exp
 fn font_mono() -> ui.Font { ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, tabular_digits: true } }
 
 fn animated_page_accent(s: State, covers: Covers, mut v: ui.View<Msg>) -> ThemeColor {
-    let target = if s.page is .ArtistDetail { artist } {
+    let target = if s.page is .CategoryDetail { category } {
+        category.accent()
+    } else if s.page is .ArtistDetail { artist } {
         let prof_url = if s.artist_profile is .Some(p) { p.thumb_url } else { artist.thumb_url }
         if covers.get_color(prof_url) is .Some(c) {
             c
@@ -400,6 +402,11 @@ fn draw_sidebar(s: State, accent: ThemeColor, logo_id: ui.ImageId, mut v: ui.Vie
         transition: .Curve(motion.SWIFT.enter)
     })
 
+    let is_search = match s.page {
+        Page.Search => true
+        Page.CategoryDetail { category: _ } => true
+        _ => false
+    }
     let is_playlists = match s.page {
         Page.Playlists => true
         Page.Playlist { index: _ } => true
@@ -417,7 +424,7 @@ fn draw_sidebar(s: State, accent: ThemeColor, logo_id: ui.ImageId, mut v: ui.Vie
             v.text("brand", "BLODY", st_brand)
         }
 
-        draw_nav_item(mut v, "nav_search", "Búsqueda", s.page == .Search, Msg.GoSearch)
+        draw_nav_item(mut v, "nav_search", "Búsqueda", is_search, Msg.GoSearch)
         draw_nav_item(mut v, "nav_liked", "Me gustas", s.page == .Liked, Msg.GoLiked)
         draw_nav_item(mut v, "nav_explore", "Explorar", s.page == .Explore, Msg.GoExplore)
         draw_nav_item(mut v, "nav_recent", "Recientes", s.page == .Recent, Msg.GoRecent)
@@ -459,6 +466,21 @@ fn draw_like_btn(mut v: ui.View<Msg>, key: str, liked: bool, _accent: ThemeColor
     v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st_box }) { mut v =>
         v.on_click(Msg.ToggleLike { track: track.clone() })
         icon_heart(mut v, "${key}_ic", 15.0, ink, liked)
+    }
+}
+
+fn draw_track_more_btn(mut v: ui.View<Msg>, key: str, track: SavedTrack, size: f32) {
+    let st_box = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        radius: 0.0
+        color: .Some(c_dim())
+        hover_color: .Some(c_fg())
+        font: font_bold()
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st_box }) { mut v =>
+        v.on_click(Msg.OpenTrackMenu { track: track.clone() })
+        v.text("${key}_t", "⋯", st_box)
     }
 }
 
@@ -510,7 +532,7 @@ fn draw_track_table(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
             v.col("${prefix}_th_du", ui.Box { w: .Fixed { pt: 58.0 }, h: .Hug, align: .End }) { mut v =>
                 v.text("${prefix}_th_dt", "DUR.", st_hdr_lbl)
             }
-            v.col("${prefix}_th_lk", ui.Box { w: .Fixed { pt: 34.0 }, h: .Hug, align: .Center }) { mut v =>
+            v.col("${prefix}_th_lk", ui.Box { w: .Fixed { pt: 62.0 }, h: .Hug, align: .Center }) { mut v =>
                 v.text("${prefix}_th_lt", "", st_hdr_lbl)
             }
         }
@@ -568,8 +590,9 @@ fn draw_track_table(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
                     v.col("${prefix}_du_$i", ui.Box { w: .Fixed { pt: 58.0 }, h: .Hug, align: .End }) { mut v =>
                         v.text("${prefix}_d_$i", format_duration(t.duration_sec), st_dur)
                     }
-                    v.col("${prefix}_lkc_$i", ui.Box { w: .Fixed { pt: 34.0 }, h: .Hug, align: .Center }) { mut v =>
-                        draw_like_btn(mut v, "${prefix}_like_$i", liked, accent, t, 30.0)
+                    v.row("${prefix}_lkc_$i", ui.Box { w: .Fixed { pt: 62.0 }, h: .Hug, gap: 2.0, align: .Center, justify: .End }) { mut v =>
+                        draw_like_btn(mut v, "${prefix}_like_$i", liked, accent, t, 28.0)
+                        draw_track_more_btn(mut v, "${prefix}_more_$i", t, 28.0)
                     }
                 }
             }
@@ -578,20 +601,21 @@ fn draw_track_table(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
 }
 
 fn draw_playlist_mosaic(mut v: ui.View<Msg>, covers: Covers, key: str, tracks: [SavedTrack], side: f32) {
-    if tracks.len() >= 4 {
+    let urls = playlist_mosaic_urls(tracks)
+    if urls.len() >= 4 {
         let half = side * 0.5
         v.col(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, gap: 0.0 }) { mut v =>
             v.row("${key}_r0", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: half }, gap: 0.0 }) { mut v =>
-                draw_cover(mut v, covers, "${key}_c0", tracks[0].thumb_url, half)
-                draw_cover(mut v, covers, "${key}_c1", tracks[1].thumb_url, half)
+                draw_cover(mut v, covers, "${key}_c0", urls[0], half)
+                draw_cover(mut v, covers, "${key}_c1", urls[1], half)
             }
             v.row("${key}_r1", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: half }, gap: 0.0 }) { mut v =>
-                draw_cover(mut v, covers, "${key}_c2", tracks[2].thumb_url, half)
-                draw_cover(mut v, covers, "${key}_c3", tracks[3].thumb_url, half)
+                draw_cover(mut v, covers, "${key}_c2", urls[2], half)
+                draw_cover(mut v, covers, "${key}_c3", urls[3], half)
             }
         }
-    } else if tracks.len() >= 1 {
-        draw_cover(mut v, covers, key, tracks[0].thumb_url, side)
+    } else if urls.len() >= 1 {
+        draw_cover(mut v, covers, key, urls[0], side)
     } else {
         let st_ph = v.style(ui.Style {
             bg: .Some(c_surface_hover())
@@ -712,8 +736,12 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                         draw_search_artist_card(s, art, covers, accent, mut v)
                     }
                     if deduped.is_empty() && !s.searching {
-                        v.col("sr_empty", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
-                            v.text("sr_empty_t", "Escribe arriba y el feed se actualizará mientras buscas.", st_muted)
+                        if s.query.trim().is_empty() {
+                            draw_search_categories(s, covers, mut v)
+                        } else {
+                            v.col("sr_empty", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
+                                v.text("sr_empty_t", "No se encontraron resultados para \"${s.query}\".", st_muted)
+                            }
                         }
                     } else if !deduped.is_empty() {
                         draw_track_table(s, accent, covers, mut v, "sr", deduped, false)
@@ -797,7 +825,12 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                 v.col("pg_album", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_page }) { mut v =>
                     draw_header_band(mut v, "ad_hdr", accent) { mut v =>
                         v.row("ad_back_row", ui.Box { w: .Fill, h: .Hug, justify: .Start }) { mut v =>
-                            v.button_box("ad_back", "← Volver", .Hug, .Hug, btn_style(mut v, false, accent), Msg.GoExplore)
+                            let back_msg = if s.album_back_category is .Some(cat) {
+                                Msg.OpenCategory { category: cat.clone() }
+                            } else {
+                                Msg.GoExplore
+                            }
+                            v.button_box("ad_back", "← Volver", .Hug, .Hug, btn_style(mut v, false, accent), back_msg)
                         }
                         v.row("ad_top", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Center }) { mut v =>
                             draw_cover(mut v, covers, "ad_cov", album.thumb_url, 112.0)
@@ -827,6 +860,11 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                     } else {
                         draw_track_table(s, accent, covers, mut v, "ad", s.album_tracks, true)
                     }
+                }
+            }
+            Page.CategoryDetail { category } => {
+                v.col("pg_cat_${category.id}", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_page }) { mut v =>
+                    draw_category_page(s, category, accent, covers, mut v)
                 }
             }
             Page.ArtistDetail { artist } => {
@@ -1035,15 +1073,22 @@ fn draw_queue_panel(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
         font: font_small()
     })
 
-    v.row("queue_wrap", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fill, gap: 0.0 }) { mut v =>
+    let st_ctrl = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        border_w: 0.0
+        radius: 0.0
+        color: .Some(c_dim())
+        hover_color: .Some(c_fg())
+        font: font_small()
+    })
+
+    v.row("queue_wrap", ui.Box { w: .Fixed { pt: 344.0 }, h: .Fill, gap: 0.0 }) { mut v =>
         v.rect("queue_sep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st_sep })
-        v.col("queue_panel", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0), style: st_panel }) { mut v =>
+        v.col("queue_panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(16.0), style: st_panel }) { mut v =>
             v.row("q_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 v.text("q_h", "Cola", st_hdr)
                 v.space()
-                if s.queue_index + 1 < s.queue.len() {
-                    v.button_box("q_clr", "Limpiar", .Hug, .Hug, btn_style(mut v, false, accent), Msg.ClearUpcomingQueue)
-                }
                 v.row("q_close", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st_x }) { mut v =>
                     v.on_click(Msg.ToggleQueue)
                     v.text("q_close_t", "✕", st_x)
@@ -1062,29 +1107,147 @@ fn draw_queue_panel(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
                 }
             }
 
-            v.text("q_next_sec", "A CONTINUACIÓN", st_sec)
             let start_i = if s.now_playing.is_some() { s.queue_index + 1 } else { 0 }
-            if start_i >= s.queue.len() {
-                v.text("q_empty", "No hay canciones en espera. Haz clic derecho en una canción para añadirla a la cola.", st_a)
+            let has_up_next = !s.up_next.is_empty()
+            let has_ctx = start_i < s.queue.len()
+
+            if !has_up_next && !has_ctx {
+                v.text("q_next_sec", "A CONTINUACIÓN", st_sec)
+                v.text("q_empty", "No hay canciones en espera. Pulsa ⋯ o haz clic derecho en una canción para añadirla a la cola.", st_a)
             } else {
-                v.scroll("q_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
-                    for i in start_i..s.queue.len() {
-                        let qt = s.queue[i]
-                        v.row("q_r_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_row }) { mut v =>
-                            v.on_click(Msg.PlayQueueIndex { index: i })
-                            draw_cover(mut v, covers, "q_cov_$i", qt.thumb_url, 36.0)
-                            v.col("q_i_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                                v.text("q_t_$i", qt.title, st_t)
-                                v.text("q_a_$i", qt.artist, st_a)
+                v.scroll("q_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                    if has_up_next {
+                        v.col("q_un_sec", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.row("q_un_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                                v.text("q_un_lbl", "A CONTINUACIÓN (${s.up_next.len()})", st_sec)
+                                v.space()
+                                v.button_box("q_un_clr", "Vaciar", .Hug, .Hug, btn_style(mut v, false, accent), Msg.ClearUpNext)
                             }
-                            v.row("q_rm_$i", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st_x }) { mut v =>
-                                v.on_click(Msg.RemoveFromQueue { index: i })
-                                v.text("q_rmt_$i", "✕", st_x)
+                            for i in 0..s.up_next.len() {
+                                let qt = s.up_next[i]
+                                v.row("qun_r_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PlayUpNextIndex { index: i })
+                                    draw_cover(mut v, covers, "qun_cov_$i", qt.thumb_url, 34.0)
+                                    v.col("qun_i_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                        v.text("qun_t_$i", qt.title, st_t)
+                                        v.text("qun_a_$i", qt.artist, st_a)
+                                    }
+                                    v.row("qun_btns_$i", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                                        if i > 0 {
+                                            v.row("qun_up_$i", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st_ctrl }) { mut v =>
+                                                v.on_click(Msg.MoveUpNext { index: i, delta: -1 })
+                                                v.text("qun_upt_$i", "↑", st_ctrl)
+                                            }
+                                        }
+                                        if i + 1 < s.up_next.len() {
+                                            v.row("qun_dn_$i", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st_ctrl }) { mut v =>
+                                                v.on_click(Msg.MoveUpNext { index: i, delta: 1 })
+                                                v.text("qun_dnt_$i", "↓", st_ctrl)
+                                            }
+                                        }
+                                        v.row("qun_rm_$i", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st_x }) { mut v =>
+                                            v.on_click(Msg.RemoveUpNext { index: i })
+                                            v.text("qun_rmt_$i", "✕", st_x)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if has_ctx {
+                        v.col("q_ctx_sec", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.row("q_ctx_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                                v.text("q_ctx_lbl", "SIGUIENTE EN LA LISTA", st_sec)
+                                v.space()
+                                v.button_box("q_clr", "Limpiar", .Hug, .Hug, btn_style(mut v, false, accent), Msg.ClearUpcomingQueue)
+                            }
+                            for i in start_i..s.queue.len() {
+                                let qt = s.queue[i]
+                                v.row("q_r_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st_row }) { mut v =>
+                                    v.on_click(Msg.PlayQueueIndex { index: i })
+                                    draw_cover(mut v, covers, "q_cov_$i", qt.thumb_url, 34.0)
+                                    v.col("q_i_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                        v.text("q_t_$i", qt.title, st_t)
+                                        v.text("q_a_$i", qt.artist, st_a)
+                                    }
+                                    v.row("q_btns_$i", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                                        if i > start_i {
+                                            v.row("q_up_$i", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st_ctrl }) { mut v =>
+                                                v.on_click(Msg.MoveQueueItem { index: i, delta: -1 })
+                                                v.text("q_upt_$i", "↑", st_ctrl)
+                                            }
+                                        }
+                                        if i + 1 < s.queue.len() {
+                                            v.row("q_dn_$i", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st_ctrl }) { mut v =>
+                                                v.on_click(Msg.MoveQueueItem { index: i, delta: 1 })
+                                                v.text("q_dnt_$i", "↓", st_ctrl)
+                                            }
+                                        }
+                                        v.row("q_rm_$i", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st_x }) { mut v =>
+                                            v.on_click(Msg.RemoveFromQueue { index: i })
+                                            v.text("q_rmt_$i", "✕", st_x)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+fn draw_track_menu_overlay(s: State, covers: Covers, accent: ThemeColor, mut v: ui.View<Msg>) {
+    let .Some(t) = s.track_menu else { return }
+    let liked = s.library.is_liked_track(t)
+    let st_backdrop = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0, 0, 0, 0.62))
+        overlay: true
+        blocks_input: true
+        radius: 0.0
+    })
+    let st_modal = v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 1.0
+        border: .Some(c_hairline())
+        radius: 0.0
+        pad: ui.Insets.all(18.0)
+    })
+    let st_t = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
+    let st_a = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
+    let st_sep = v.style(ui.Style { bg: .Some(c_hairline()), radius: 0.0 })
+    let st_act = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        border_w: 0.0
+        radius: 0.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        color: .Some(c_fg())
+        font: font_bold()
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    })
+
+    v.col("tm_backdrop", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st_backdrop }) { mut v =>
+        v.on_click(Msg.CloseTrackMenu)
+        v.col("tm_modal", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 8.0, style: st_modal }) { mut v =>
+            v.row("tm_hdr", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                draw_cover(mut v, covers, "tm_cov", t.thumb_url, 48.0)
+                v.col("tm_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("tm_t", t.title, st_t)
+                    v.text("tm_a", t.artist, st_a)
+                }
+                v.button_box("tm_x", "✕", .Hug, .Hug, btn_style(mut v, false, accent), Msg.CloseTrackMenu)
+            }
+            v.rect("tm_sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
+            v.button_box("tm_pn", "Reproducir a continuación", .Fill, .Hug, st_act, Msg.PlayNext { track: t.clone() })
+            v.button_box("tm_aq", "Añadir a la cola", .Fill, .Hug, st_act, Msg.AddToQueue { track: t.clone() })
+            if !t.artist.is_empty() {
+                v.button_box("tm_ar", "Ver artista", .Fill, .Hug, st_act, Msg.OpenArtistByName { name: t.artist.clone() })
+            }
+            let lk_lbl = if liked { "Quitar de Me gustas" } else { "Añadir a Me gustas" }
+            v.button_box("tm_lk", lk_lbl, .Fill, .Hug, st_act, Msg.ToggleLike { track: t.clone() })
         }
     }
 }
@@ -1303,7 +1466,8 @@ fn draw_shortcuts_overlay(s: State, accent: ThemeColor, keys_t: f32, mut v: ui.V
                 ("Ctrl + Arr / Abj", "Subir / Bajar volumen"),
                 ("M", "Silenciar / Activar sonido"),
                 ("S  /  R", "Aleatorio / Repetir"),
-                ("Q", "Mostrar / ocultar cola"),
+                ("Q", "Mostrar / ocultar cola de reproducción"),
+                ("Clic der. / ⋯", "Añadir a la cola / Reproducir a continuación"),
                 ("Ctrl + L  o  /", "Ir a Búsqueda"),
                 ("Ctrl + 1 / 2 / 3 / 4", "Búsqueda / Me gustas / Explorar / Listas"),
                 ("Ctrl + 6", "Recientes"),
@@ -1400,6 +1564,9 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
         }
         if s.show_shortcuts || keys_t > 0.01 {
             draw_shortcuts_overlay(s, player_accent, keys_t, mut v)
+        }
+        if s.track_menu.is_some() {
+            draw_track_menu_overlay(s, covers, player_accent, mut v)
         }
     }
 }

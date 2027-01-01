@@ -51,6 +51,8 @@ pub fn Covers.queue_missing(mut c: Covers, url: str, ch: std.sync.Channel<str>) 
     let _ = ch.try_send(url.clone())
 }
 
+pub const COVER_CACHE_MAX_BYTES: u64 = 200u64 * 1024u64 * 1024u64
+
 pub fn cover_cache_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_CACHE_HOME") is .Some(xdg) {
         if !xdg.is_empty() {
@@ -59,7 +61,7 @@ pub fn cover_cache_dir() -> str needs { std.sys.Env } {
     }
     if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
         if !la.is_empty() {
-            return "$la/blody/covers"
+            return "$la/blody/cache/covers"
         }
     }
     let home = std.sys.Env.var("HOME") ?? "."
@@ -84,19 +86,85 @@ pub fn url_cache_key(url: str) -> str {
     out.to_str() catch { _ => "cover" }
 }
 
+pub fn cover_cache_path(cache_dir: str, url: str) -> str {
+    "$cache_dir/${url_cache_key(url)}.img"
+}
+
+struct CacheEntry {
+    path: str
+    size: u64
+    mtime_ns: i64
+}
+
+/// Evicts oldest cached `.img` cover files when total disk usage exceeds `max_bytes`,
+/// pruning down to 85% of the limit to avoid thrashing on every new cover.
+pub fn prune_cover_cache(cache_dir: str, max_bytes: u64 = COVER_CACHE_MAX_BYTES) -> u64 needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(cache_dir) catch { _ => return 0 }
+    let files: Vec<CacheEntry> = []
+    let total: u64 = 0
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".img") {
+            continue
+        }
+        let path = "$cache_dir/$name"
+        let st = std.sys.Fs.stat(path) catch { _ => continue }
+        if !(st.kind is .File) {
+            continue
+        }
+        total += st.len
+        files.push(CacheEntry {
+            path: move path
+            size: st.len
+            mtime_ns: st.modified.ns
+        })
+    }
+    if total <= max_bytes {
+        return 0
+    }
+    let target = (max_bytes * 85u64) / 100u64
+    // Sort ascending by modification timestamp (oldest first)
+    for i in 1..files.len() {
+        let j = i
+        while j > 0 && files[j - 1].mtime_ns > files[j].mtime_ns {
+            let tmp = files[j - 1].clone()
+            files[j - 1] = files[j].clone()
+            files[j] = move tmp
+            j -= 1
+        }
+    }
+    let deleted: u64 = 0
+    for i in 0..files.len() {
+        if total <= target {
+            break
+        }
+        if (try { std.sys.Fs.remove(files[i].path)? }) is .Ok(_) {
+            if total >= files[i].size {
+                total -= files[i].size
+            } else {
+                total = 0
+            }
+            deleted += 1
+        }
+    }
+    deleted
+}
+
 pub fn cover_worker(
     cache_dir: str,
     reqs: std.sync.Channel<str>,
     ready: std.sync.Channel<CoverReady>,
 ) needs { http.Client, std.sys.Fs } {
     let dir_ready = false
+    let written_since_prune: u64 = 0
+    let _ = prune_cover_cache(cache_dir)
 
     loop {
         let url = reqs.recv() catch { _ => break }
         if url.is_empty() {
             break
         }
-        let cache_path = "$cache_dir/${url_cache_key(url)}.img"
+        let cache_path = cover_cache_path(cache_dir, url)
         let cached_raw: Vec<u8> = std.sys.Fs.read(cache_path) catch { _ => [] }
         if !cached_raw.is_empty() {
             if (try { image.decode(cached_raw, image.Caps {})? }) is .Ok(decoded) {
@@ -128,6 +196,11 @@ pub fn cover_worker(
                 dir_ready = true
             }
             let _ = std.sys.Fs.write(cache_path, raw.to_vec()) catch { _ => () }
+            written_since_prune += 1
+            if written_since_prune >= 25u64 {
+                written_since_prune = 0
+                let _ = prune_cover_cache(cache_dir)
+            }
             let color = extract_dominant_color(decoded.pixels, decoded.w, decoded.h)
             let _ = ready.try_send(CoverReady {
                 url: move url

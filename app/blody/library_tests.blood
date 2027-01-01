@@ -173,14 +173,36 @@ test "queue operations and stale search discard work cleanly" {
     let t1 = SavedTrack { id: "t1", title: "One", artist: "A", album: "", duration_sec: 180, thumb_url: "" }
     let t2 = SavedTrack { id: "t2", title: "Two", artist: "B", album: "", duration_sec: 200, thumb_url: "" }
     let t3 = SavedTrack { id: "t3", title: "Three", artist: "C", album: "", duration_sec: 220, thumb_url: "" }
+    let t4 = SavedTrack { id: "t4", title: "Four", artist: "D", album: "", duration_sec: 210, thumb_url: "" }
 
     let s = State {}
     on(mut s, Msg.PlayTrackWithQueue { track: t1.clone(), queue: [t1.clone(), t2.clone()] }, mut ui.Cmds.new<Msg>())
     assert(s.queue.len() == 2)
+    on(mut s, Msg.AddToQueue { track: t4.clone() }, mut ui.Cmds.new<Msg>())
     on(mut s, Msg.PlayNext { track: t3.clone() }, mut ui.Cmds.new<Msg>())
-    assert(s.queue.len() == 3 && s.queue[1].id == "t3")
+    assert(s.up_next.len() == 2 && s.up_next[0].id == "t3" && s.up_next[1].id == "t4")
+
+    // Reorder priority up_next queue up/down
+    on(mut s, Msg.MoveUpNext { index: 1, delta: -1 }, mut ui.Cmds.new<Msg>())
+    assert(s.up_next[0].id == "t4" && s.up_next[1].id == "t3")
+    on(mut s, Msg.MoveUpNext { index: 0, delta: 1 }, mut ui.Cmds.new<Msg>())
+    assert(s.up_next[0].id == "t3" && s.up_next[1].id == "t4")
+
+    // NextTrack consumes priority up_next before context queue, and PrevTrack returns via history
+    on(mut s, Msg.NextTrack, mut ui.Cmds.new<Msg>())
+    assert(s.now_playing is .Some(np) && np.id == "t3")
+    assert(s.up_next.len() == 1 && s.up_next[0].id == "t4")
+    on(mut s, Msg.PrevTrack, mut ui.Cmds.new<Msg>())
+    assert(s.now_playing is .Some(np) && np.id == "t1")
+    assert(s.up_next.len() == 2 && s.up_next[0].id == "t3")
+
+    // TrackFinished also consumes up_next first, then ClearUpNext / RemoveFromQueue work cleanly
+    on(mut s, Msg.TrackFinished, mut ui.Cmds.new<Msg>())
+    assert(s.now_playing is .Some(np) && np.id == "t3")
+    on(mut s, Msg.RemoveUpNext { index: 0 }, mut ui.Cmds.new<Msg>())
+    assert(s.up_next.is_empty())
     on(mut s, Msg.RemoveFromQueue { index: 1 }, mut ui.Cmds.new<Msg>())
-    assert(s.queue.len() == 2 && s.queue[1].id == "t2")
+    assert(s.queue.len() == 1)
 
     // Preserves previous search results while typing and discards stale responses
     s.query = "Arctic"
@@ -192,6 +214,39 @@ test "queue operations and stale search discard work cleanly" {
     assert(s.song_results[0].id == "t1")
     on(mut s, Msg.SearchSongsDone { seq: 5, tracks: [t3.clone()], artist: .None }, mut ui.Cmds.new<Msg>())
     assert(s.song_results[0].id == "t3")
+}
+
+test "playlist_mosaic_urls selects 4 unique covers or falls back cleanly" {
+    let u1 = SavedTrack { id: "1", title: "A", artist: "X", album: "", duration_sec: 100, thumb_url: "https://ex/1.jpg" }
+    let u1_dup = SavedTrack { id: "2", title: "B", artist: "X", album: "", duration_sec: 100, thumb_url: "https://ex/1.jpg" }
+    let u2 = SavedTrack { id: "3", title: "C", artist: "X", album: "", duration_sec: 100, thumb_url: "https://ex/2.jpg" }
+    let u3 = SavedTrack { id: "4", title: "D", artist: "X", album: "", duration_sec: 100, thumb_url: "https://ex/3.jpg" }
+    let u4 = SavedTrack { id: "5", title: "E", artist: "X", album: "", duration_sec: 100, thumb_url: "https://ex/4.jpg" }
+
+    assert(playlist_mosaic_urls([]).is_empty())
+    let same_album = playlist_mosaic_urls([u1.clone(), u1_dup.clone(), u1.clone(), u1_dup.clone()])
+    assert(same_album.len() == 1 && same_album[0] == "https://ex/1.jpg")
+    let mixed = playlist_mosaic_urls([u1, u1_dup, u2, u3, u4])
+    assert(mixed.len() == 4)
+    assert(mixed[0] == "https://ex/1.jpg" && mixed[1] == "https://ex/2.jpg" && mixed[2] == "https://ex/3.jpg" && mixed[3] == "https://ex/4.jpg")
+}
+
+test "prune_cover_cache removes oldest files when cache exceeds cap" {
+    provide { std.sys.MemFs } {
+        let dir = "/memcache/covers"
+        std.sys.Fs.make_dir_all(dir)?
+        let b40: Vec<u8> = Vec.filled(40, 1u8)
+        std.sys.Fs.write("$dir/a.img", b40.clone())?
+        std.sys.Fs.write("$dir/b.img", b40.clone())?
+        std.sys.Fs.write("$dir/c.img", b40.clone())?
+        // Under limit: deletes nothing
+        assert(prune_cover_cache(dir, 200u64) == 0u64)
+        // Over limit (120 > 100, target = 85): deletes at least 1 file to drop <= 85
+        let removed = prune_cover_cache(dir, 100u64)
+        assert(removed >= 1u64)
+        let left = std.sys.Fs.list(dir)?
+        assert(left.len() <= 2u64)
+    }
 }
 
 test "url_cache_key hashes long URLs without overflow" {
@@ -275,4 +330,41 @@ test "TrackFailed shows notice, ignores stale failures, and safely auto-skips" {
     on(mut s2, Msg.TrackFailed { track_id: "f3", reason: "403" }, mut ui.Cmds.new<Msg>())
     assert(!s2.playing)
     assert(!s2.playback_error.is_empty())
+}
+
+test "categories catalog and CategoryDetail flow work cleanly" {
+    let cats = default_categories()
+    assert(cats.len() >= 8)
+    for i in 0..cats.len() {
+        assert(!cats[i].id.is_empty())
+        assert(!cats[i].name.is_empty())
+        assert(!cats[i].songs_query.is_empty())
+        assert(!cats[i].albums_query.is_empty())
+    }
+
+    let c = cats[0].clone()
+    let s = State {}
+    on(mut s, Msg.OpenCategory { category: c.clone() }, mut ui.Cmds.new<Msg>())
+    assert(s.category_loading)
+    assert(s.pending_category_load.is_some())
+    assert(s.page is .CategoryDetail { category: _ })
+
+    let t1 = SavedTrack { id: "c1", title: "Power", artist: "Art", album: "", duration_sec: 190, thumb_url: "" }
+    let t1_dup = SavedTrack { id: "c1b", title: "Power", artist: "Art", album: "", duration_sec: 190, thumb_url: "" }
+    let t2 = SavedTrack { id: "c2", title: "Run", artist: "Art2", album: "", duration_sec: 210, thumb_url: "" }
+
+    // Mismatched category_id is ignored
+    on(mut s, Msg.CategoryTracksLoaded { category_id: "other", tracks: [t1.clone()] }, mut ui.Cmds.new<Msg>())
+    assert(s.category_tracks.is_empty())
+
+    // Matching category_id deduplicates tracks
+    on(mut s, Msg.CategoryTracksLoaded { category_id: c.id.clone(), tracks: [t1, t1_dup, t2] }, mut ui.Cmds.new<Msg>())
+    assert(!s.category_loading)
+    assert(s.category_tracks.len() == 2)
+
+    on(mut s, Msg.PlayCategoryShuffle, mut ui.Cmds.new<Msg>())
+    assert(s.shuffle)
+    assert(s.playing)
+    assert(s.queue.len() == 2)
+    assert(s.now_playing.is_some())
 }

@@ -19,16 +19,16 @@ Built in [Blood](https://blood-lang.org/) `0.0.28` and powered by YouTube Music 
 
 ---
 
-## Download (v0.1.0)
+## Download (v0.2.0)
 
 Grab the latest portable build from **[GitHub Releases](https://github.com/jorrgee23/blody/releases/latest)**:
 
 - **Linux (`x86_64` AppImage):**
   ```sh
-  chmod +x blody-0.1.0-linux-x86_64.AppImage
-  ./blody-0.1.0-linux-x86_64.AppImage
+  chmod +x blody-0.2.0-linux-x86_64.AppImage
+  ./blody-0.2.0-linux-x86_64.AppImage
   ```
-- **Windows (`x86_64` Portable `.zip`):** unzip `blody-0.1.0-windows-x86_64.zip` and run `blody.exe`.
+- **Windows (`x86_64` Portable `.zip`):** unzip `blody-0.2.0-windows-x86_64.zip` and run `blody.exe`.
 - Verify downloads with the matching `.sha256` file or `SHA256SUMS.txt`.
 
 ## Why Blody?
@@ -51,13 +51,14 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 - **Dynamic Cover Color Theming** — Extracts the dominant color from the active cover art or artist photo (WCAG-clamped to `≥ 4.5:1` contrast against white text) for subtle header and fullscreen ambient washes, while keeping progress bars strictly on the Blody crimson palette.
 - **Live Debounced Search (`300 ms`)** — Preserves previous results while loading new queries, cancels/discards stale out-of-order responses, deduplicates identical songs, and highlights matching artist profiles with a high-contrast CTA.
 - **Liked Songs, Recientes, Albums & Playlists** — Compact Spotify-style track tables (clean tracklist without redundant album column/thumbnails inside Album view), automatic cross-ID song deduplication (prevents duplicate OMV/ATV entries in Liked Songs and Recent), 2×2 cover mosaics in **Mis listas**, and a top-left `← Volver` button across detail views.
-- **Visible Queue & Gapless Preloading** — Right-side queue panel (`Q`) with one-click **Play Next (`Sig`)**, **Add to Queue (`+`)**, remove, jump-to-track, and clear upcoming controls, plus background preloading of the next track's manifest and first segment to avoid silence gaps.
-- **Session Restore & On-Disk Cover Cache** — Persists your library, EQ profile, volume, mute/shuffle/repeat flags, queue, active track, and playback position in `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows), and caches covers on disk under `~/.cache/blody/covers/` (Linux) or `%LOCALAPPDATA%\blody\covers\` (Windows).
-- **Artist Profiles & Global Top Albums** — Explore shows the most-listened albums globally (Apple Music Most Played RSS bridged to YouTube Music tracklists). Artist pages render progressively with album-grouped songs and live progress feedback.
+- **Visible Priority Queue & Gapless Preloading** — Right-side queue panel (`Q`) with separate reorderable **A continuación** (priority queue) and context list sections: **Reproducir a continuación** / **Añadir a la cola** via `⋯` menu or right-click, `↑` / `↓` reordering, remove, clear, jump-to-track, `Prev` history recall, and background preloading of the next track's manifest and first segment.
+- **Session Restore & 200 MB On-Disk Cover Cache** — Persists your library, EQ profile, volume, mute/shuffle/repeat flags, context queue, priority `up_next` queue, active track, and playback position in `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows). Caches covers on disk under `~/.cache/blody/covers/` (Linux) or `%LOCALAPPDATA%\blody\cache\covers\` (Windows) with automatic oldest-first eviction capped at `200 MB`.
+- **Unique 2×2 Playlist Mosaics** — **Mis listas** automatically renders a 2×2 mosaic from the first 4 distinct album covers in each playlist (falling back to a single cover when fewer than 4 unique covers exist, or a minimal placeholder when empty).
+- **Mood Categories in Search & Artist Profiles** — Opening **Búsqueda** displays 2-column mood/genre cards with tilted album artwork (`Ejercicio`, `Calma`, `Dormir`, `Fiesta`, `Gaming`, `Romance`, `Concentración`, `Tristeza`, `Viaje`, `Éxitos`). Explore shows the most-listened albums globally (Apple Music Most Played RSS bridged to YouTube Music tracklists). Artist pages render progressively with album-grouped songs and live progress feedback.
 - **Real-Time 8-Band Equalizer** — Dedicated **Ecualizador** tab (`E` / `Ctrl + 5`) with lock-free stereo RBJ biquad filtering (`60 Hz`, `150 Hz`, `400 Hz`, `1 kHz`, `2.5 kHz`, `6 kHz`, `12 kHz`, `16 kHz`), soft-clip guard, 6 quick presets (`Plano`, `Graves+`, `Voces`, `Electrónica`, `Rock`, `Noche`), compact circular **Graves / Medios / Agudos** rotary knobs, 8 straight-edge square frequency sliders, and clear reset controls (`Restablecer todo (0 dB)` / `0 dB`).
 - **HLS AAC-LC Audio & Multi-Client Fallback** — Streams audio-only YouTube Music HLS **AAC-LC (`128–256 kbps`, `44.1 kHz`)** decoded natively via embedded `uaac.h` over `miniaudio` (skipping non-ADTS spatial `itag 293/294`), with automatic fallback across InnerTube clients (`VISIONOS` → `IOS` → `ANDROID_VR`), studio-version duration matching, and a visible dismissible error banner when a track cannot be played.
 - **Fullscreen Player, Dimmed Lyrics & Blody Mini** — Snappy non-overlapping transition (`P`) into a large centered cover player with `Prev` / `Play` / `Next` grouped together, synchronized LRCLIB lyrics (`L`) with dimmed inactive lines and top/bottom header fades, and a compact **Blody Mini** window with a flush `2px` clickable progress bar.
-- **System Media Keys** — **MPRIS2** over D-Bus on Linux (`org.mpris.MediaPlayer2.blody`, loaded dynamically via `libdbus-1.so.3`) and **SMTC + hardware media keys (`WM_HOTKEY`)** on Windows.
+- **System Media Keys** — **MPRIS2** over D-Bus on Linux (`org.mpris.MediaPlayer2.blody`, loaded dynamically via `libdbus-1.so.3` with interpolated position, `Seeked` signals, `Introspect`, and cached local cover art) and **Windows SMTC** (title/artist/album/thumbnail URI, timeline seek properties, `PlaybackPositionChangeRequested`, and hardware media keys via `WM_HOTKEY`).
 
 ## Architecture
 
@@ -77,7 +78,8 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 | `Ctrl + Up` / `Ctrl + Down` | Volume Up / Down |
 | `M` | Mute / Unmute |
 | `S` / `R` | Toggle Shuffle / Repeat |
-| `Q` | Toggle Queue Panel |
+| `Q` | Toggle Queue Panel (`A continuación`) |
+| `Right-click` / `⋯` | Add to Queue / Play Next / Track Menu |
 | `Ctrl + L` or `/` | Open Search |
 | `Ctrl + 1` / `2` / `3` / `4` | Search / Liked Songs / Explore / Playlists |
 | `Ctrl + 6` | Recent Tracks (`Recientes`) |

@@ -1,3 +1,7 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -69,11 +73,16 @@ static void push_cmd(int32_t kind, int64_t arg_ms) {
 static char g_title[256];
 static char g_artist[256];
 static char g_album[256];
+static char g_art_url[512];
+static char g_last_art_url[512];
+static uint64_t g_duration_ms = 0;
+static uint64_t g_position_ms = 0;
 static uint32_t g_playing = 0;
 
 /* Minimal WinRT SMTC vtable definitions for pure-C compilation without C++/WinRT */
 typedef void *BlHSTRING;
 typedef struct BlEventRegistrationToken { int64_t value; } BlEventRegistrationToken;
+typedef struct BlTimeSpan { int64_t Duration; } BlTimeSpan; /* 100-ns units */
 
 typedef struct BlGUID {
     uint32_t Data1;
@@ -82,21 +91,45 @@ typedef struct BlGUID {
     uint8_t Data4[8];
 } BlGUID;
 
+static const BlGUID IID_IUnknown_Bl = {
+    0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}
+};
+static const BlGUID IID_IAgileObject_Bl = {
+    0x94ea2b94, 0xe9cc, 0x49e0, {0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}
+};
 static const BlGUID IID_ISystemMediaTransportControlsInterop = {
     0xddb0472d, 0xc911, 0x4a1f, {0x86, 0xd9, 0xdc, 0x3d, 0x71, 0xa9, 0x5f, 0x5a}
 };
 static const BlGUID IID_ISystemMediaTransportControls = {
     0x99fa3ff4, 0x1742, 0x42a6, {0x90, 0x2e, 0x08, 0x7d, 0x41, 0xf9, 0x65, 0xec}
 };
-static const BlGUID IID_SmtcButtonPressedHandler = {
-    0x032009b9, 0x337c, 0x542c, {0xa2, 0x41, 0x52, 0xc1, 0x53, 0x36, 0x3e, 0x32}
+static const BlGUID IID_ISystemMediaTransportControls2 = {
+    0xea98d2f6, 0x7f3c, 0x4af2, {0xa5, 0x86, 0x72, 0x88, 0x98, 0x08, 0xef, 0xb1}
 };
-static const BlGUID IID_IUnknown_Bl = {
-    0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}
+static const BlGUID IID_ISystemMediaTransportControlsTimelineProperties = {
+    0x5125316a, 0xc3a2, 0x475b, {0x85, 0x07, 0x93, 0x53, 0x4d, 0xc8, 0x8f, 0x15}
+};
+static const BlGUID IID_IMusicDisplayProperties2 = {
+    0x00368462, 0x97d3, 0x44b9, {0xb0, 0x0f, 0x00, 0x8a, 0xfc, 0xef, 0xaf, 0x18}
+};
+static const BlGUID IID_IUriRuntimeClassFactory = {
+    0x44a9796f, 0x723e, 0x4fdf, {0xa2, 0x18, 0x03, 0x3e, 0x75, 0xb0, 0xc0, 0x84}
+};
+static const BlGUID IID_IRandomAccessStreamReferenceStatics = {
+    0x857309dc, 0x3fbf, 0x4e7d, {0x98, 0x6f, 0xef, 0x3b, 0x1a, 0x07, 0xa9, 0x64}
+};
+/* TypedEventHandler<SystemMediaTransportControls, SystemMediaTransportControlsButtonPressedEventArgs> */
+static const BlGUID IID_SmtcButtonPressedHandler = {
+    0x0557e996, 0x7b23, 0x5bae, {0xaa, 0x81, 0xea, 0x0d, 0x67, 0x11, 0x43, 0xa4}
+};
+/* TypedEventHandler<SystemMediaTransportControls, PlaybackPositionChangeRequestedEventArgs> */
+static const BlGUID IID_SmtcPositionChangeHandler = {
+    0x44e34f15, 0xbdc0, 0x50a7, {0xac, 0xe4, 0x39, 0xe9, 0x1f, 0xb7, 0x53, 0xf1}
 };
 
 typedef int32_t (STDMETHODCALLTYPE *FnRoInit)(int);
 typedef int32_t (STDMETHODCALLTYPE *FnRoGetActFactory)(BlHSTRING, const BlGUID *, void **);
+typedef int32_t (STDMETHODCALLTYPE *FnRoActivateInstance)(BlHSTRING, void **);
 typedef int32_t (STDMETHODCALLTYPE *FnWinCreateStr)(const wchar_t *, uint32_t, BlHSTRING *);
 typedef int32_t (STDMETHODCALLTYPE *FnWinDeleteStr)(BlHSTRING);
 
@@ -105,10 +138,7 @@ typedef struct BlIUnknownVtbl {
     uint32_t (STDMETHODCALLTYPE *AddRef)(void *This);
     uint32_t (STDMETHODCALLTYPE *Release)(void *This);
 } BlIUnknownVtbl;
-
-typedef struct BlIUnknown {
-    BlIUnknownVtbl *lpVtbl;
-} BlIUnknown;
+typedef struct BlIUnknown { BlIUnknownVtbl *lpVtbl; } BlIUnknown;
 
 typedef struct BlSmtcInteropVtbl {
     int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
@@ -119,7 +149,6 @@ typedef struct BlSmtcInteropVtbl {
     int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
     int32_t (STDMETHODCALLTYPE *GetForWindow)(void *, HWND appWindow, const BlGUID *riid, void **mediaTransportControl);
 } BlSmtcInteropVtbl;
-
 typedef struct BlSmtcInterop { BlSmtcInteropVtbl *lpVtbl; } BlSmtcInterop;
 
 typedef struct BlSmtcVtbl {
@@ -158,8 +187,46 @@ typedef struct BlSmtcVtbl {
     int32_t (STDMETHODCALLTYPE *add_ButtonPressed)(void *, void *handler, BlEventRegistrationToken *token);
     int32_t (STDMETHODCALLTYPE *remove_ButtonPressed)(void *, BlEventRegistrationToken token);
 } BlSmtcVtbl;
-
 typedef struct BlSmtc { BlSmtcVtbl *lpVtbl; } BlSmtc;
+
+typedef struct BlSmtc2Vtbl {
+    int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
+    uint32_t (STDMETHODCALLTYPE *AddRef)(void *);
+    uint32_t (STDMETHODCALLTYPE *Release)(void *);
+    int32_t (STDMETHODCALLTYPE *GetIids)(void *, uint32_t *, void **);
+    int32_t (STDMETHODCALLTYPE *GetRuntimeClassName)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *get_PlaybackRate)(void *, double *);
+    int32_t (STDMETHODCALLTYPE *put_PlaybackRate)(void *, double);
+    int32_t (STDMETHODCALLTYPE *get_IsShuffleEnabled)(void *, uint8_t *);
+    int32_t (STDMETHODCALLTYPE *put_IsShuffleEnabled)(void *, uint8_t);
+    int32_t (STDMETHODCALLTYPE *get_AutoRepeatMode)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *put_AutoRepeatMode)(void *, int32_t);
+    int32_t (STDMETHODCALLTYPE *UpdateTimelineProperties)(void *, void *timelineProperties);
+    int32_t (STDMETHODCALLTYPE *add_PlaybackPositionChangeRequested)(void *, void *handler, BlEventRegistrationToken *token);
+    int32_t (STDMETHODCALLTYPE *remove_PlaybackPositionChangeRequested)(void *, BlEventRegistrationToken token);
+} BlSmtc2Vtbl;
+typedef struct BlSmtc2 { BlSmtc2Vtbl *lpVtbl; } BlSmtc2;
+
+typedef struct BlTimelinePropsVtbl {
+    int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
+    uint32_t (STDMETHODCALLTYPE *AddRef)(void *);
+    uint32_t (STDMETHODCALLTYPE *Release)(void *);
+    int32_t (STDMETHODCALLTYPE *GetIids)(void *, uint32_t *, void **);
+    int32_t (STDMETHODCALLTYPE *GetRuntimeClassName)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *get_StartTime)(void *, BlTimeSpan *);
+    int32_t (STDMETHODCALLTYPE *put_StartTime)(void *, BlTimeSpan);
+    int32_t (STDMETHODCALLTYPE *get_EndTime)(void *, BlTimeSpan *);
+    int32_t (STDMETHODCALLTYPE *put_EndTime)(void *, BlTimeSpan);
+    int32_t (STDMETHODCALLTYPE *get_MinSeekTime)(void *, BlTimeSpan *);
+    int32_t (STDMETHODCALLTYPE *put_MinSeekTime)(void *, BlTimeSpan);
+    int32_t (STDMETHODCALLTYPE *get_MaxSeekTime)(void *, BlTimeSpan *);
+    int32_t (STDMETHODCALLTYPE *put_MaxSeekTime)(void *, BlTimeSpan);
+    int32_t (STDMETHODCALLTYPE *get_Position)(void *, BlTimeSpan *);
+    int32_t (STDMETHODCALLTYPE *put_Position)(void *, BlTimeSpan);
+} BlTimelinePropsVtbl;
+typedef struct BlTimelineProps { BlTimelinePropsVtbl *lpVtbl; } BlTimelineProps;
 
 typedef struct BlUpdaterVtbl {
     int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
@@ -181,7 +248,6 @@ typedef struct BlUpdaterVtbl {
     int32_t (STDMETHODCALLTYPE *ClearAll)(void *);
     int32_t (STDMETHODCALLTYPE *Update)(void *);
 } BlUpdaterVtbl;
-
 typedef struct BlUpdater { BlUpdaterVtbl *lpVtbl; } BlUpdater;
 
 typedef struct BlMusicPropsVtbl {
@@ -198,8 +264,43 @@ typedef struct BlMusicPropsVtbl {
     int32_t (STDMETHODCALLTYPE *get_Artist)(void *, BlHSTRING *);
     int32_t (STDMETHODCALLTYPE *put_Artist)(void *, BlHSTRING);
 } BlMusicPropsVtbl;
-
 typedef struct BlMusicProps { BlMusicPropsVtbl *lpVtbl; } BlMusicProps;
+
+typedef struct BlMusicProps2Vtbl {
+    int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
+    uint32_t (STDMETHODCALLTYPE *AddRef)(void *);
+    uint32_t (STDMETHODCALLTYPE *Release)(void *);
+    int32_t (STDMETHODCALLTYPE *GetIids)(void *, uint32_t *, void **);
+    int32_t (STDMETHODCALLTYPE *GetRuntimeClassName)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *get_AlbumTitle)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *put_AlbumTitle)(void *, BlHSTRING);
+} BlMusicProps2Vtbl;
+typedef struct BlMusicProps2 { BlMusicProps2Vtbl *lpVtbl; } BlMusicProps2;
+
+typedef struct BlUriFactoryVtbl {
+    int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
+    uint32_t (STDMETHODCALLTYPE *AddRef)(void *);
+    uint32_t (STDMETHODCALLTYPE *Release)(void *);
+    int32_t (STDMETHODCALLTYPE *GetIids)(void *, uint32_t *, void **);
+    int32_t (STDMETHODCALLTYPE *GetRuntimeClassName)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *CreateUri)(void *, BlHSTRING uri, void **instance);
+} BlUriFactoryVtbl;
+typedef struct BlUriFactory { BlUriFactoryVtbl *lpVtbl; } BlUriFactory;
+
+typedef struct BlStreamRefStaticsVtbl {
+    int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
+    uint32_t (STDMETHODCALLTYPE *AddRef)(void *);
+    uint32_t (STDMETHODCALLTYPE *Release)(void *);
+    int32_t (STDMETHODCALLTYPE *GetIids)(void *, uint32_t *, void **);
+    int32_t (STDMETHODCALLTYPE *GetRuntimeClassName)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *CreateFromStream)(void *, void *stream, void **result);
+    int32_t (STDMETHODCALLTYPE *CreateFromFile)(void *, void *file, void **result);
+    int32_t (STDMETHODCALLTYPE *CreateFromUri)(void *, void *uri, void **result);
+} BlStreamRefStaticsVtbl;
+typedef struct BlStreamRefStatics { BlStreamRefStaticsVtbl *lpVtbl; } BlStreamRefStatics;
 
 typedef struct BlBtnArgsVtbl {
     int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
@@ -210,8 +311,18 @@ typedef struct BlBtnArgsVtbl {
     int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
     int32_t (STDMETHODCALLTYPE *get_Button)(void *, int32_t *);
 } BlBtnArgsVtbl;
-
 typedef struct BlBtnArgs { BlBtnArgsVtbl *lpVtbl; } BlBtnArgs;
+
+typedef struct BlPosArgsVtbl {
+    int32_t (STDMETHODCALLTYPE *QueryInterface)(void *, const BlGUID *, void **);
+    uint32_t (STDMETHODCALLTYPE *AddRef)(void *);
+    uint32_t (STDMETHODCALLTYPE *Release)(void *);
+    int32_t (STDMETHODCALLTYPE *GetIids)(void *, uint32_t *, void **);
+    int32_t (STDMETHODCALLTYPE *GetRuntimeClassName)(void *, BlHSTRING *);
+    int32_t (STDMETHODCALLTYPE *GetTrustLevel)(void *, int32_t *);
+    int32_t (STDMETHODCALLTYPE *get_RequestedPlaybackPosition)(void *, BlTimeSpan *);
+} BlPosArgsVtbl;
+typedef struct BlPosArgs { BlPosArgsVtbl *lpVtbl; } BlPosArgs;
 
 static int guid_eq(const BlGUID *a, const BlGUID *b) {
     return memcmp(a, b, sizeof(BlGUID)) == 0;
@@ -223,7 +334,9 @@ typedef struct BlBtnHandler {
 } BlBtnHandler;
 
 static int32_t STDMETHODCALLTYPE bh_qi(void *This, const BlGUID *riid, void **ppv) {
-    if (guid_eq(riid, &IID_IUnknown_Bl) || guid_eq(riid, &IID_SmtcButtonPressedHandler)) {
+    if (guid_eq(riid, &IID_IUnknown_Bl) ||
+        guid_eq(riid, &IID_IAgileObject_Bl) ||
+        guid_eq(riid, &IID_SmtcButtonPressedHandler)) {
         *ppv = This;
         InterlockedIncrement(&((BlBtnHandler *)This)->refs);
         return 0;
@@ -243,12 +356,36 @@ static int32_t STDMETHODCALLTYPE bh_invoke(void *This, void *sender, void *args)
     if (!args) return 0;
     int32_t btn = -1;
     ((BlBtnArgs *)args)->lpVtbl->get_Button(args, &btn);
-    /* SystemMediaTransportControlsButton: Play=0, Pause=1, Stop=2, Next=6, Previous=7 */
+    /* SystemMediaTransportControlsButton: Play=0, Pause=1, Stop=2, Record=3, FastForward=4, Rewind=5, Next=6, Previous=7 */
     if (btn == 0) push_cmd(BL_MEDIA_PLAY, 0);
     else if (btn == 1) push_cmd(BL_MEDIA_PAUSE, 0);
     else if (btn == 2) push_cmd(BL_MEDIA_STOP, 0);
+    else if (btn == 4) push_cmd(BL_MEDIA_SEEK_REL, 10000);
+    else if (btn == 5) push_cmd(BL_MEDIA_SEEK_REL, -10000);
     else if (btn == 6) push_cmd(BL_MEDIA_NEXT, 0);
     else if (btn == 7) push_cmd(BL_MEDIA_PREV, 0);
+    return 0;
+}
+
+static int32_t STDMETHODCALLTYPE ph_qi(void *This, const BlGUID *riid, void **ppv) {
+    if (guid_eq(riid, &IID_IUnknown_Bl) ||
+        guid_eq(riid, &IID_IAgileObject_Bl) ||
+        guid_eq(riid, &IID_SmtcPositionChangeHandler)) {
+        *ppv = This;
+        InterlockedIncrement(&((BlBtnHandler *)This)->refs);
+        return 0;
+    }
+    *ppv = NULL;
+    return (int32_t)0x80004002u;
+}
+static int32_t STDMETHODCALLTYPE ph_invoke(void *This, void *sender, void *args) {
+    (void)This;
+    (void)sender;
+    if (!args) return 0;
+    BlTimeSpan ts = {0};
+    if (((BlPosArgs *)args)->lpVtbl->get_RequestedPlaybackPosition(args, &ts) == 0 && ts.Duration >= 0) {
+        push_cmd(BL_MEDIA_SEEK_ABS, ts.Duration / 10000LL);
+    }
     return 0;
 }
 
@@ -261,31 +398,86 @@ typedef struct BlBtnHandlerVtbl {
 
 static BlBtnHandlerVtbl g_bh_vtbl = { bh_qi, bh_addref, bh_release, bh_invoke };
 static BlBtnHandler g_bh = { &g_bh_vtbl, 1 };
+static BlBtnHandlerVtbl g_ph_vtbl = { ph_qi, bh_addref, bh_release, ph_invoke };
+static BlBtnHandler g_ph = { &g_ph_vtbl, 1 };
 
 static BlSmtc *g_smtc = NULL;
+static BlSmtc2 *g_smtc2 = NULL;
 static BlUpdater *g_updater = NULL;
+static BlUriFactory *g_uri_factory = NULL;
+static BlStreamRefStatics *g_stream_statics = NULL;
+static FnRoActivateInstance g_ro_activate = NULL;
 static FnWinCreateStr g_win_create_str = NULL;
 static FnWinDeleteStr g_win_delete_str = NULL;
 static BlEventRegistrationToken g_btn_tok = {0};
+static BlEventRegistrationToken g_pos_tok = {0};
 
 static BlHSTRING make_hstr_utf8(const char *s) {
     if (!g_win_create_str || !s) return NULL;
-    wchar_t wbuf[256];
-    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, wbuf, 256);
+    wchar_t wbuf[512];
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, wbuf, 512);
     if (n <= 0) return NULL;
     BlHSTRING hs = NULL;
     if (g_win_create_str(wbuf, (uint32_t)(n - 1), &hs) != 0) return NULL;
     return hs;
 }
 
+static void update_smtc_thumbnail(const char *art_url) {
+    if (!g_updater || !g_uri_factory || !g_stream_statics || !art_url || !art_url[0]) return;
+    if (strncmp(art_url, "http://", 7) != 0 && strncmp(art_url, "https://", 8) != 0) return;
+    BlHSTRING hurl = make_hstr_utf8(art_url);
+    if (!hurl) return;
+    void *uri_obj = NULL;
+    if (g_uri_factory->lpVtbl->CreateUri(g_uri_factory, hurl, &uri_obj) == 0 && uri_obj) {
+        void *stream_ref = NULL;
+        if (g_stream_statics->lpVtbl->CreateFromUri(g_stream_statics, uri_obj, &stream_ref) == 0 && stream_ref) {
+            g_updater->lpVtbl->put_Thumbnail(g_updater, stream_ref);
+            ((BlIUnknown *)stream_ref)->lpVtbl->Release(stream_ref);
+        }
+        ((BlIUnknown *)uri_obj)->lpVtbl->Release(uri_obj);
+    }
+    g_win_delete_str(hurl);
+}
+
+static void update_smtc_timeline(uint64_t duration_ms, uint64_t position_ms) {
+    if (!g_smtc2 || !g_ro_activate || !g_win_create_str || !g_win_delete_str || duration_ms == 0) return;
+    const wchar_t *cls_name = L"Windows.Media.SystemMediaTransportControlsTimelineProperties";
+    BlHSTRING cls = NULL;
+    if (g_win_create_str(cls_name, (uint32_t)wcslen(cls_name), &cls) != 0) return;
+    void *inst = NULL;
+    int32_t hr = g_ro_activate(cls, &inst);
+    g_win_delete_str(cls);
+    if (hr != 0 || !inst) return;
+    void *tl_raw = NULL;
+    if (((BlIUnknown *)inst)->lpVtbl->QueryInterface(inst, &IID_ISystemMediaTransportControlsTimelineProperties, &tl_raw) == 0 && tl_raw) {
+        BlTimelineProps *tl = (BlTimelineProps *)tl_raw;
+        BlTimeSpan zero = { 0 };
+        BlTimeSpan end = { (int64_t)(duration_ms * 10000ULL) };
+        BlTimeSpan pos = { (int64_t)((position_ms <= duration_ms ? position_ms : duration_ms) * 10000ULL) };
+        tl->lpVtbl->put_StartTime(tl, zero);
+        tl->lpVtbl->put_MinSeekTime(tl, zero);
+        tl->lpVtbl->put_EndTime(tl, end);
+        tl->lpVtbl->put_MaxSeekTime(tl, end);
+        tl->lpVtbl->put_Position(tl, pos);
+        g_smtc2->lpVtbl->UpdateTimelineProperties(g_smtc2, tl_raw);
+        tl->lpVtbl->Release(tl);
+    }
+    ((BlIUnknown *)inst)->lpVtbl->Release(inst);
+}
+
 static void apply_smtc_update(void) {
     if (!g_smtc || !g_updater) return;
     EnterCriticalSection(&g_lock);
-    char t[256], a[256], al[256];
+    char t[256], a[256], al[256], art[512];
+    uint64_t dur = g_duration_ms;
+    uint64_t pos = g_position_ms;
     uint32_t pl = g_playing;
     memcpy(t, g_title, sizeof(t));
     memcpy(a, g_artist, sizeof(a));
     memcpy(al, g_album, sizeof(al));
+    memcpy(art, g_art_url, sizeof(art));
+    int art_changed = (strcmp(art, g_last_art_url) != 0);
+    if (art_changed) memcpy(g_last_art_url, art, sizeof(art));
     LeaveCriticalSection(&g_lock);
 
     /* MediaPlaybackStatus: Stopped=2, Playing=3, Paused=4 */
@@ -300,10 +492,23 @@ static void apply_smtc_update(void) {
         BlHSTRING hal = make_hstr_utf8(al);
         if (ht) { mp->lpVtbl->put_Title(mp, ht); g_win_delete_str(ht); }
         if (ha) { mp->lpVtbl->put_Artist(mp, ha); g_win_delete_str(ha); }
-        if (hal) { mp->lpVtbl->put_AlbumArtist(mp, hal); g_win_delete_str(hal); }
+        if (hal) {
+            void *mp2_raw = NULL;
+            if (mp->lpVtbl->QueryInterface(mp, &IID_IMusicDisplayProperties2, &mp2_raw) == 0 && mp2_raw) {
+                ((BlMusicProps2 *)mp2_raw)->lpVtbl->put_AlbumTitle(mp2_raw, hal);
+                ((BlMusicProps2 *)mp2_raw)->lpVtbl->Release(mp2_raw);
+            } else {
+                mp->lpVtbl->put_AlbumArtist(mp, hal);
+            }
+            g_win_delete_str(hal);
+        }
         mp->lpVtbl->Release(mp);
     }
+    if (art_changed && art[0]) {
+        update_smtc_thumbnail(art);
+    }
     g_updater->lpVtbl->Update(g_updater);
+    update_smtc_timeline(dur, pos);
 }
 
 static void init_smtc_for_hwnd(HWND hwnd) {
@@ -311,6 +516,7 @@ static void init_smtc_for_hwnd(HWND hwnd) {
     if (!combase) return;
     FnRoInit ro_init = (FnRoInit)GetProcAddress(combase, "RoInitialize");
     FnRoGetActFactory ro_factory = (FnRoGetActFactory)GetProcAddress(combase, "RoGetActivationFactory");
+    g_ro_activate = (FnRoActivateInstance)GetProcAddress(combase, "RoActivateInstance");
     g_win_create_str = (FnWinCreateStr)GetProcAddress(combase, "WindowsCreateString");
     g_win_delete_str = (FnWinDeleteStr)GetProcAddress(combase, "WindowsDeleteString");
     if (!ro_init || !ro_factory || !g_win_create_str || !g_win_delete_str) return;
@@ -337,12 +543,40 @@ static void init_smtc_for_hwnd(HWND hwnd) {
     g_smtc->lpVtbl->put_IsPauseEnabled(g_smtc, 1);
     g_smtc->lpVtbl->put_IsNextEnabled(g_smtc, 1);
     g_smtc->lpVtbl->put_IsPreviousEnabled(g_smtc, 1);
+    g_smtc->lpVtbl->put_IsFastForwardEnabled(g_smtc, 1);
+    g_smtc->lpVtbl->put_IsRewindEnabled(g_smtc, 1);
     g_smtc->lpVtbl->put_IsStopEnabled(g_smtc, 1);
     g_smtc->lpVtbl->add_ButtonPressed(g_smtc, &g_bh, &g_btn_tok);
+
+    void *smtc2_raw = NULL;
+    if (g_smtc->lpVtbl->QueryInterface(g_smtc, &IID_ISystemMediaTransportControls2, &smtc2_raw) == 0 && smtc2_raw) {
+        g_smtc2 = (BlSmtc2 *)smtc2_raw;
+        g_smtc2->lpVtbl->add_PlaybackPositionChangeRequested(g_smtc2, &g_ph, &g_pos_tok);
+    }
 
     void *upd_raw = NULL;
     if (g_smtc->lpVtbl->get_DisplayUpdater(g_smtc, &upd_raw) == 0 && upd_raw) {
         g_updater = (BlUpdater *)upd_raw;
+    }
+
+    /* Optional WinRT factories for cover thumbnails */
+    const wchar_t *uri_cls_name = L"Windows.Foundation.Uri";
+    BlHSTRING uri_cls = NULL;
+    if (g_win_create_str(uri_cls_name, (uint32_t)wcslen(uri_cls_name), &uri_cls) == 0) {
+        void *uf = NULL;
+        if (ro_factory(uri_cls, &IID_IUriRuntimeClassFactory, &uf) == 0 && uf) {
+            g_uri_factory = (BlUriFactory *)uf;
+        }
+        g_win_delete_str(uri_cls);
+    }
+    const wchar_t *sr_cls_name = L"Windows.Storage.Streams.RandomAccessStreamReference";
+    BlHSTRING sr_cls = NULL;
+    if (g_win_create_str(sr_cls_name, (uint32_t)wcslen(sr_cls_name), &sr_cls) == 0) {
+        void *sf = NULL;
+        if (ro_factory(sr_cls, &IID_IRandomAccessStreamReferenceStatics, &sf) == 0 && sf) {
+            g_stream_statics = (BlStreamRefStatics *)sf;
+        }
+        g_win_delete_str(sr_cls);
     }
 }
 
@@ -388,7 +622,14 @@ static DWORD WINAPI media_thread_fn(LPVOID arg) {
         DispatchMessageA(&m);
     }
 
+    if (g_stream_statics) { g_stream_statics->lpVtbl->Release(g_stream_statics); g_stream_statics = NULL; }
+    if (g_uri_factory) { g_uri_factory->lpVtbl->Release(g_uri_factory); g_uri_factory = NULL; }
     if (g_updater) { g_updater->lpVtbl->Release(g_updater); g_updater = NULL; }
+    if (g_smtc2) {
+        g_smtc2->lpVtbl->remove_PlaybackPositionChangeRequested(g_smtc2, g_pos_tok);
+        g_smtc2->lpVtbl->Release(g_smtc2);
+        g_smtc2 = NULL;
+    }
     if (g_smtc) {
         g_smtc->lpVtbl->remove_ButtonPressed(g_smtc, g_btn_tok);
         g_smtc->lpVtbl->Release(g_smtc);
@@ -434,12 +675,14 @@ void blody_media_update(
     const char *art_url, size_t ulen,
     uint64_t duration_ms, uint64_t position_ms, uint32_t playing
 ) {
-    (void)art_url; (void)ulen; (void)duration_ms; (void)position_ms;
     if (!g_lock_init) return;
     EnterCriticalSection(&g_lock);
     copy_str_safe(g_title, sizeof(g_title), title, tlen);
     copy_str_safe(g_artist, sizeof(g_artist), artist, alen);
     copy_str_safe(g_album, sizeof(g_album), album, blen);
+    copy_str_safe(g_art_url, sizeof(g_art_url), art_url, ulen);
+    g_duration_ms = duration_ms;
+    g_position_ms = position_ms;
     g_playing = playing ? 1u : 0u;
     LeaveCriticalSection(&g_lock);
     if (g_hwnd) PostMessageA(g_hwnd, WM_BLODY_UPDATE, 0, 0);
@@ -465,6 +708,7 @@ int32_t blody_media_poll(int64_t *arg_out) {
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <time.h>
 
 typedef int dbus_bool_t;
 typedef struct DBusConnection DBusConnection;
@@ -510,6 +754,52 @@ typedef struct DBusObjectPathVTable {
 #define DBUS_TYPE_VARIANT 'v'
 #define DBUS_TYPE_DICT_ENTRY 'e'
 
+static const char *MPRIS_INTROSPECT_XML =
+    "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" "
+    "\"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">"
+    "<node>"
+    "  <interface name=\"org.mpris.MediaPlayer2\">"
+    "    <method name=\"Raise\"/>"
+    "    <method name=\"Quit\"/>"
+    "    <property name=\"CanQuit\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"CanRaise\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"Identity\" type=\"s\" access=\"read\"/>"
+    "    <property name=\"DesktopEntry\" type=\"s\" access=\"read\"/>"
+    "  </interface>"
+    "  <interface name=\"org.mpris.MediaPlayer2.Player\">"
+    "    <method name=\"Next\"/>"
+    "    <method name=\"Previous\"/>"
+    "    <method name=\"Pause\"/>"
+    "    <method name=\"PlayPause\"/>"
+    "    <method name=\"Stop\"/>"
+    "    <method name=\"Play\"/>"
+    "    <method name=\"Seek\"><arg direction=\"in\" name=\"Offset\" type=\"x\"/></method>"
+    "    <method name=\"SetPosition\"><arg direction=\"in\" name=\"TrackId\" type=\"o\"/><arg direction=\"in\" name=\"Position\" type=\"x\"/></method>"
+    "    <signal name=\"Seeked\"><arg name=\"Position\" type=\"x\"/></signal>"
+    "    <property name=\"PlaybackStatus\" type=\"s\" access=\"read\"/>"
+    "    <property name=\"Rate\" type=\"d\" access=\"read\"/>"
+    "    <property name=\"Metadata\" type=\"a{sv}\" access=\"read\"/>"
+    "    <property name=\"Volume\" type=\"d\" access=\"read\"/>"
+    "    <property name=\"Position\" type=\"x\" access=\"read\"/>"
+    "    <property name=\"MinimumRate\" type=\"d\" access=\"read\"/>"
+    "    <property name=\"MaximumRate\" type=\"d\" access=\"read\"/>"
+    "    <property name=\"CanGoNext\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"CanGoPrevious\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"CanPlay\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"CanPause\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"CanSeek\" type=\"b\" access=\"read\"/>"
+    "    <property name=\"CanControl\" type=\"b\" access=\"read\"/>"
+    "  </interface>"
+    "  <interface name=\"org.freedesktop.DBus.Properties\">"
+    "    <method name=\"Get\"><arg direction=\"in\" type=\"s\"/><arg direction=\"in\" type=\"s\"/><arg direction=\"out\" type=\"v\"/></method>"
+    "    <method name=\"GetAll\"><arg direction=\"in\" type=\"s\"/><arg direction=\"out\" type=\"a{sv}\"/></method>"
+    "    <signal name=\"PropertiesChanged\"><arg type=\"s\"/><arg type=\"a{sv}\"/><arg type=\"as\"/></signal>"
+    "  </interface>"
+    "  <interface name=\"org.freedesktop.DBus.Introspectable\">"
+    "    <method name=\"Introspect\"><arg direction=\"out\" type=\"s\"/></method>"
+    "  </interface>"
+    "</node>";
+
 typedef struct DbusApi {
     void *lib;
     void (*error_init)(DBusError *);
@@ -542,6 +832,8 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_thread;
 static int g_running = 0;
 static int g_dirty_props = 0;
+static int g_dirty_seek = 0;
+static int64_t g_seeked_us = 0;
 
 static BlMediaCmd g_cmds[BL_CMD_CAP];
 static size_t g_cmd_r = 0, g_cmd_w = 0, g_cmd_n = 0;
@@ -552,7 +844,29 @@ static char g_album[256];
 static char g_art_url[512];
 static uint64_t g_duration_ms = 0;
 static uint64_t g_position_ms = 0;
+static uint64_t g_pos_stamp_ms = 0;
 static uint32_t g_playing = 0;
+
+static uint64_t now_mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+/* Caller must hold g_lock */
+static uint64_t current_position_ms_locked(void) {
+    uint64_t pos = g_position_ms;
+    if (g_playing && g_pos_stamp_ms > 0) {
+        uint64_t now = now_mono_ms();
+        if (now > g_pos_stamp_ms) {
+            pos += (now - g_pos_stamp_ms);
+        }
+    }
+    if (g_duration_ms > 0 && pos > g_duration_ms) {
+        pos = g_duration_ms;
+    }
+    return pos;
+}
 
 static void push_cmd(int32_t kind, int64_t arg_ms) {
     pthread_mutex_lock(&g_lock);
@@ -629,6 +943,16 @@ static void append_dict_i64(DBusMessageIter *dict, const char *key, int64_t val)
     g_db.iter_close_container(dict, &entry);
 }
 
+static void append_dict_double(DBusMessageIter *dict, const char *key, double val) {
+    DBusMessageIter entry, var;
+    g_db.iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, NULL, &entry);
+    g_db.iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    g_db.iter_open_container(&entry, DBUS_TYPE_VARIANT, "d", &var);
+    g_db.iter_append_basic(&var, DBUS_TYPE_DOUBLE, &val);
+    g_db.iter_close_container(&entry, &var);
+    g_db.iter_close_container(dict, &entry);
+}
+
 static void append_metadata(DBusMessageIter *var_holder, int wrap_dict) {
     pthread_mutex_lock(&g_lock);
     char t[256], a[256], al[256], art[512];
@@ -690,12 +1014,12 @@ static void emit_props_changed(DBusConnection *conn) {
     pthread_mutex_lock(&g_lock);
     uint32_t pl = g_playing;
     int has_track = g_title[0] != '\0';
-    int64_t pos_us = (int64_t)(g_position_ms * 1000ULL);
+    int64_t pos_us = (int64_t)(current_position_ms_locked() * 1000ULL);
     pthread_mutex_unlock(&g_lock);
 
     const char *iface = "org.mpris.MediaPlayer2.Player";
     const char *status = pl ? "Playing" : (has_track ? "Paused" : "Stopped");
-    DBusMessageIter args, changed, inval, meta_entry, meta_k_holder;
+    DBusMessageIter args, changed, inval, meta_entry;
     g_db.iter_init_append(sig, &args);
     g_db.iter_append_basic(&args, DBUS_TYPE_STRING, &iface);
     g_db.iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &changed);
@@ -704,12 +1028,22 @@ static void emit_props_changed(DBusConnection *conn) {
     const char *mk = "Metadata";
     g_db.iter_open_container(&changed, DBUS_TYPE_DICT_ENTRY, NULL, &meta_entry);
     g_db.iter_append_basic(&meta_entry, DBUS_TYPE_STRING, &mk);
-    (void)meta_k_holder;
     append_metadata(&meta_entry, 1);
     g_db.iter_close_container(&changed, &meta_entry);
     g_db.iter_close_container(&args, &changed);
     g_db.iter_open_container(&args, DBUS_TYPE_ARRAY, "s", &inval);
     g_db.iter_close_container(&args, &inval);
+    g_db.send(conn, sig, NULL);
+    g_db.flush(conn);
+    g_db.message_unref(sig);
+}
+
+static void emit_seeked(DBusConnection *conn, int64_t pos_us) {
+    DBusMessage *sig = g_db.new_signal("/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Seeked");
+    if (!sig) return;
+    DBusMessageIter args;
+    g_db.iter_init_append(sig, &args);
+    g_db.iter_append_basic(&args, DBUS_TYPE_INT64, &pos_us);
     g_db.send(conn, sig, NULL);
     g_db.flush(conn);
     g_db.message_unref(sig);
@@ -729,7 +1063,20 @@ static int mpris_handler(DBusConnection *conn, DBusMessage *msg, void *data) {
     const char *p_iface = "org.mpris.MediaPlayer2.Player";
     const char *r_iface = "org.mpris.MediaPlayer2";
     const char *props_iface = "org.freedesktop.DBus.Properties";
+    const char *intro_iface = "org.freedesktop.DBus.Introspectable";
 
+    if (g_db.is_method_call(msg, intro_iface, "Introspect")) {
+        DBusMessage *rep = g_db.new_method_return(msg);
+        if (rep) {
+            DBusMessageIter args;
+            g_db.iter_init_append(rep, &args);
+            g_db.iter_append_basic(&args, DBUS_TYPE_STRING, &MPRIS_INTROSPECT_XML);
+            g_db.send(conn, rep, NULL);
+            g_db.flush(conn);
+            g_db.message_unref(rep);
+        }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
     if (g_db.is_method_call(msg, p_iface, "Play")) { push_cmd(BL_MEDIA_PLAY, 0); send_empty_reply(conn, msg); return DBUS_HANDLER_RESULT_HANDLED; }
     if (g_db.is_method_call(msg, p_iface, "Pause")) { push_cmd(BL_MEDIA_PAUSE, 0); send_empty_reply(conn, msg); return DBUS_HANDLER_RESULT_HANDLED; }
     if (g_db.is_method_call(msg, p_iface, "PlayPause")) { push_cmd(BL_MEDIA_PLAYPAUSE, 0); send_empty_reply(conn, msg); return DBUS_HANDLER_RESULT_HANDLED; }
@@ -774,10 +1121,14 @@ static int mpris_handler(DBusConnection *conn, DBusMessage *msg, void *data) {
                 pthread_mutex_lock(&g_lock);
                 uint32_t pl = g_playing;
                 int has_track = g_title[0] != '\0';
-                int64_t pos_us = (int64_t)(g_position_ms * 1000ULL);
+                int64_t pos_us = (int64_t)(current_position_ms_locked() * 1000ULL);
                 pthread_mutex_unlock(&g_lock);
                 const char *status = pl ? "Playing" : (has_track ? "Paused" : "Stopped");
                 append_dict_str(&dict, "PlaybackStatus", status);
+                append_dict_double(&dict, "Rate", 1.0);
+                append_dict_double(&dict, "MinimumRate", 1.0);
+                append_dict_double(&dict, "MaximumRate", 1.0);
+                append_dict_double(&dict, "Volume", 1.0);
                 append_dict_bool(&dict, "CanGoNext", 1);
                 append_dict_bool(&dict, "CanGoPrevious", 1);
                 append_dict_bool(&dict, "CanPlay", 1);
@@ -824,10 +1175,16 @@ static int mpris_handler(DBusConnection *conn, DBusMessage *msg, void *data) {
                 g_db.iter_close_container(&args, &var);
             } else if (strcmp(prop, "Position") == 0) {
                 pthread_mutex_lock(&g_lock);
-                int64_t pos_us = (int64_t)(g_position_ms * 1000ULL);
+                int64_t pos_us = (int64_t)(current_position_ms_locked() * 1000ULL);
                 pthread_mutex_unlock(&g_lock);
                 g_db.iter_open_container(&args, DBUS_TYPE_VARIANT, "x", &var);
                 g_db.iter_append_basic(&var, DBUS_TYPE_INT64, &pos_us);
+                g_db.iter_close_container(&args, &var);
+            } else if (strcmp(prop, "Rate") == 0 || strcmp(prop, "MinimumRate") == 0 ||
+                       strcmp(prop, "MaximumRate") == 0 || strcmp(prop, "Volume") == 0) {
+                double d = 1.0;
+                g_db.iter_open_container(&args, DBUS_TYPE_VARIANT, "d", &var);
+                g_db.iter_append_basic(&var, DBUS_TYPE_DOUBLE, &d);
                 g_db.iter_close_container(&args, &var);
             } else if (strcmp(prop, "Metadata") == 0) {
                 append_metadata(&args, 1);
@@ -878,13 +1235,17 @@ static void *mpris_thread_fn(void *arg) {
     while (1) {
         int running = 0;
         int dirty = 0;
+        int seeked = 0;
+        int64_t seek_us = 0;
         pthread_mutex_lock(&g_lock);
         running = g_running;
         if (g_dirty_props) { dirty = 1; g_dirty_props = 0; }
+        if (g_dirty_seek) { seeked = 1; seek_us = g_seeked_us; g_dirty_seek = 0; }
         pthread_mutex_unlock(&g_lock);
         if (!running) break;
         if (dirty) emit_props_changed(conn);
-        g_db.read_write_dispatch(conn, 80);
+        if (seeked) emit_seeked(conn, seek_us);
+        g_db.read_write_dispatch(conn, 400);
     }
     return NULL;
 }
@@ -922,23 +1283,30 @@ void blody_media_update(
     uint64_t duration_ms, uint64_t position_ms, uint32_t playing
 ) {
     pthread_mutex_lock(&g_lock);
-    int changed = (g_playing != (playing ? 1u : 0u)) || (g_duration_ms != duration_ms);
+    uint64_t prev_pos = current_position_ms_locked();
     char nt[256], na[256], nal[256], nart[512];
     copy_str_safe(nt, sizeof(nt), title, tlen);
     copy_str_safe(na, sizeof(na), artist, alen);
     copy_str_safe(nal, sizeof(nal), album, blen);
     copy_str_safe(nart, sizeof(nart), art_url, ulen);
-    if (strcmp(nt, g_title) != 0 || strcmp(na, g_artist) != 0 || strcmp(nal, g_album) != 0 || strcmp(nart, g_art_url) != 0) {
-        changed = 1;
-    }
+    int same_track = (strcmp(nt, g_title) == 0 && strcmp(na, g_artist) == 0 && strcmp(nal, g_album) == 0);
+    int changed = (g_playing != (playing ? 1u : 0u)) || (g_duration_ms != duration_ms) || !same_track || (strcmp(nart, g_art_url) != 0);
+    int64_t diff_ms = (int64_t)position_ms - (int64_t)prev_pos;
+    if (diff_ms < 0) diff_ms = -diff_ms;
+    int did_seek = same_track && (diff_ms > 1500);
     memcpy(g_title, nt, sizeof(nt));
     memcpy(g_artist, na, sizeof(na));
     memcpy(g_album, nal, sizeof(nal));
     memcpy(g_art_url, nart, sizeof(nart));
     g_duration_ms = duration_ms;
     g_position_ms = position_ms;
+    g_pos_stamp_ms = now_mono_ms();
     g_playing = playing ? 1u : 0u;
     if (changed) g_dirty_props = 1;
+    if (did_seek) {
+        g_dirty_seek = 1;
+        g_seeked_us = (int64_t)(position_ms * 1000ULL);
+    }
     pthread_mutex_unlock(&g_lock);
 }
 

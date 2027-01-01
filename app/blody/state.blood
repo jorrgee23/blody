@@ -11,6 +11,7 @@ pub enum Page {
     Settings
     AlbumDetail { album: SavedAlbum }
     ArtistDetail { artist: SavedArtist }
+    CategoryDetail { category: Category }
 }
 
 @derive(Eq)
@@ -73,6 +74,9 @@ pub enum Msg {
     EqNudgeGroup { group: u64, delta_db: f32 }
     OpenPlaylist { index: u64 }
     OpenAlbum { album: SavedAlbum }
+    OpenAlbumFromCategory { album: SavedAlbum, category: Category }
+    OpenCategory { category: Category }
+    PlayCategoryShuffle
     OpenArtist { artist: SavedArtist }
     OpenArtistByName { name: str }
     PlayAllArtist
@@ -81,6 +85,13 @@ pub enum Msg {
     ToggleQueue
     PlayNext { track: SavedTrack }
     AddToQueue { track: SavedTrack }
+    MoveUpNext { index: u64, delta: i64 }
+    RemoveUpNext { index: u64 }
+    PlayUpNextIndex { index: u64 }
+    ClearUpNext
+    MoveQueueItem { index: u64, delta: i64 }
+    OpenTrackMenu { track: SavedTrack }
+    CloseTrackMenu
     PlayQueueIndex { index: u64 }
     RemoveFromQueue { index: u64 }
     ClearUpcomingQueue
@@ -128,6 +139,9 @@ pub enum Msg {
     SearchFailed { seq: u64, detail: str }
     ExploreLoaded { albums: Vec<SavedAlbum> }
     AlbumTracksLoaded { browse_id: str, tracks: Vec<SavedTrack> }
+    CategoryTracksLoaded { category_id: str, tracks: Vec<SavedTrack> }
+    CategoryAlbumsLoaded { category_id: str, albums: Vec<SavedAlbum> }
+    CategoryCoverLoaded { category_id: str, thumb_url: str }
     ArtistProfileLoaded { browse_id: str, artist: SavedArtist, top_tracks: Vec<SavedTrack>, albums: Vec<SavedAlbum> }
     ArtistAlbumTracksLoaded { artist_id: str, album_index: u64, tracks: Vec<SavedTrack> }
     SetAccent { color: ThemeColor }
@@ -153,6 +167,13 @@ pub struct State {
     pub explore_loading: bool = true
     pub album_tracks: Vec<SavedTrack> = []
     pub album_loading: bool = false
+    pub category_tracks: Vec<SavedTrack> = []
+    pub category_albums: Vec<SavedAlbum> = []
+    pub category_loading: bool = false
+    pub category_covers: Vec<(str, str)> = []
+    pub category_covers_requested: bool = false
+    pub pending_category_covers: bool = false
+    pub album_back_category: Option<Category> = .None
     pub artist_profile: Option<SavedArtist> = .None
     pub artist_albums: Vec<ArtistAlbumGroup> = []
     pub artist_top_tracks: Vec<SavedTrack> = []
@@ -160,8 +181,12 @@ pub struct State {
     pub library: Library = Library {}
     pub new_playlist_name: str = ""
     pub queue: Vec<SavedTrack> = []
+    pub up_next: Vec<SavedTrack> = []
+    pub play_history: Vec<SavedTrack> = []
     pub queue_index: u64 = 0
+    pub track_menu: Option<SavedTrack> = .None
     pub now_playing: Option<SavedTrack> = .None
+    pub seek_epoch: u64 = 0
     pub playing: bool = false
     pub player_status: str = "Listo"
     pub playback_error: str = ""
@@ -199,6 +224,7 @@ pub struct State {
     // Outgoing commands for worker threads (drained by main loop)
     pub pending_search: Option<(u64, str)> = .None
     pub pending_album_load: Option<SavedAlbum> = .None
+    pub pending_category_load: Option<Category> = .None
     pub pending_artist_load: Option<SavedArtist> = .None
     pub pending_artist_lookup: Option<str> = .None
     pub pending_play: Option<SavedTrack> = .None
@@ -316,17 +342,47 @@ pub fn sync_session_to_library(mut s: State) {
     for i in 0..q_cap {
         q_saved.push(s.queue[i].clone())
     }
+    let un_cap: u64 = if s.up_next.len() < 100 { s.up_next.len() } else { 100 }
+    let un_saved: Vec<SavedTrack> = []
+    for i in 0..un_cap {
+        un_saved.push(s.up_next[i].clone())
+    }
     s.library.session = PlaybackSession {
         current_track: move cur
         elapsed_ms: s.elapsed_ms
         duration_ms: s.duration_ms
         queue: move q_saved
+        up_next: move un_saved
         queue_index: if s.queue_index < q_cap { s.queue_index } else { 0 }
         volume: s.volume
         muted: s.muted
         shuffle: s.shuffle
         repeat: s.repeat
     }
+}
+
+pub fn category_cover_url(s: State, category_id: str) -> str {
+    for i in 0..s.category_covers.len() {
+        let (cid, url) = s.category_covers[i]
+        if cid == category_id {
+            return url.clone()
+        }
+    }
+    ""
+}
+
+fn set_category_cover(mut s: State, move category_id: str, move thumb_url: str) {
+    if thumb_url.is_empty() {
+        return
+    }
+    for i in 0..s.category_covers.len() {
+        let (cid, _) = s.category_covers[i]
+        if cid == category_id {
+            s.category_covers[i] = (move category_id, move thumb_url)
+            return
+        }
+    }
+    s.category_covers.push((move category_id, move thumb_url))
 }
 
 fn next_queue_index(mut s: State) -> u64 {
@@ -361,9 +417,67 @@ fn trigger_search(mut s: State, query: str) {
     s.pending_search = .Some((s.search_seq, q))
 }
 
+fn pop_up_next(mut s: State) -> Option<SavedTrack> {
+    if s.up_next.is_empty() {
+        return .None
+    }
+    let first = s.up_next[0].clone()
+    let rest: Vec<SavedTrack> = []
+    for i in 1..s.up_next.len() {
+        rest.push(s.up_next[i].clone())
+    }
+    s.up_next = move rest
+    s.library_dirty = true
+    .Some(move first)
+}
+
+fn push_history(mut s: State) {
+    if s.now_playing is .Some(np) {
+        if s.play_history.len() >= 40 {
+            let trimmed: Vec<SavedTrack> = []
+            for i in 1..s.play_history.len() {
+                trimmed.push(s.play_history[i].clone())
+            }
+            s.play_history = move trimmed
+        }
+        s.play_history.push(np.clone())
+    }
+}
+
+fn swap_vec_tracks(mut tracks: Vec<SavedTrack>, index: u64, delta: i64, min_index: u64) -> bool {
+    let n = tracks.len()
+    if index >= n || index < min_index {
+        return false
+    }
+    if delta < 0 {
+        if index <= min_index {
+            return false
+        }
+        let target = index - 1
+        let tmp = tracks[target].clone()
+        tracks[target] = tracks[index].clone()
+        tracks[index] = move tmp
+        true
+    } else if delta > 0 {
+        if index + 1 >= n {
+            return false
+        }
+        let target = index + 1
+        let tmp = tracks[target].clone()
+        tracks[target] = tracks[index].clone()
+        tracks[index] = move tmp
+        true
+    } else {
+        false
+    }
+}
+
 pub fn mini_display_track(s: State) -> Option<(SavedTrack, str)> {
     if s.now_playing is .Some(t) {
         return .Some((t.clone(), ""))
+    }
+    if !s.up_next.is_empty() {
+        return .Some((s.up_next[0].clone(), "A continuación"))
     }
     if !s.queue.is_empty() {
         let idx = if s.queue_index < s.queue.len() { s.queue_index } else { 0 }
@@ -411,7 +525,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.explore_loading = true
             s.pending_explore_reload = true
         }
-        Msg.GoSearch => s.page = .Search
+        Msg.GoSearch => {
+            s.page = .Search
+            if !s.category_covers_requested {
+                s.category_covers_requested = true
+                s.pending_category_covers = true
+            }
+        }
         Msg.GoLiked => s.page = .Liked
         Msg.GoRecent => s.page = .Recent
         Msg.GoPlaylists => s.page = .Playlists
@@ -471,10 +591,36 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.OpenPlaylist { index } => s.page = .Playlist { index }
         Msg.OpenAlbum { album } => {
+            s.album_back_category = .None
             s.album_tracks = []
             s.album_loading = true
             s.pending_album_load = .Some(album.clone())
             s.page = .AlbumDetail { album: move album }
+        }
+        Msg.OpenAlbumFromCategory { album, category } => {
+            s.album_back_category = .Some(move category)
+            s.album_tracks = []
+            s.album_loading = true
+            s.pending_album_load = .Some(album.clone())
+            s.page = .AlbumDetail { album: move album }
+        }
+        Msg.OpenCategory { category } => {
+            s.category_tracks = []
+            s.category_albums = []
+            s.category_loading = true
+            s.pending_category_load = .Some(category.clone())
+            s.page = .CategoryDetail { category: move category }
+        }
+        Msg.PlayCategoryShuffle => {
+            if !s.category_tracks.is_empty() {
+                s.shuffle = true
+                s.queue = s.category_tracks.clone()
+                let idx = if s.queue.len() > 1 { next_queue_index(mut s) } else { 0u64 }
+                s.queue_index = idx
+                s.consecutive_failures = 0
+                let first = s.queue[idx].clone()
+                start_track(mut s, move first)
+            }
         }
         Msg.OpenArtist { artist } => {
             s.artist_profile = .Some(artist.clone())
@@ -485,6 +631,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.page = .ArtistDetail { artist: move artist }
         }
         Msg.OpenArtistByName { name } => {
+            s.track_menu = .None
             let trimmed = name.trim()
             if !trimmed.is_empty() {
                 s.pending_artist_lookup = .Some(trimmed)
@@ -521,46 +668,72 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.ToggleQueue => {
             s.show_queue = !s.show_queue
         }
+        Msg.OpenTrackMenu { track } => {
+            s.track_menu = .Some(move track)
+        }
+        Msg.CloseTrackMenu => {
+            s.track_menu = .None
+        }
         Msg.PlayNext { track } => {
-            if s.queue.is_empty() {
-                if s.now_playing is .Some(np) {
-                    s.queue = [np.clone(), track.clone()]
-                    s.queue_index = 0
-                } else {
-                    s.queue = [track.clone()]
-                    s.queue_index = 0
-                    start_track(mut s, move track)
-                    return
-                }
+            s.track_menu = .None
+            if s.now_playing.is_none() {
+                s.consecutive_failures = 0
+                start_track(mut s, move track)
             } else {
-                let insert_at = if s.queue_index + 1 <= s.queue.len() { s.queue_index + 1 } else { s.queue.len() }
-                let next_q: Vec<SavedTrack> = []
-                for i in 0..s.queue.len() {
-                    if i == insert_at {
-                        next_q.push(track.clone())
-                    }
-                    next_q.push(s.queue[i].clone())
+                let next_un: Vec<SavedTrack> = [move track]
+                for i in 0..s.up_next.len() {
+                    next_un.push(s.up_next[i].clone())
                 }
-                if insert_at >= s.queue.len() {
-                    next_q.push(track.clone())
-                }
-                s.queue = move next_q
+                s.up_next = move next_un
+                s.library_dirty = true
             }
-            s.library_dirty = true
         }
         Msg.AddToQueue { track } => {
-            if s.queue.is_empty() {
-                if s.now_playing is .Some(np) {
-                    s.queue = [np.clone(), track.clone()]
-                    s.queue_index = 0
-                } else {
-                    s.queue = [track.clone()]
-                    s.queue_index = 0
-                }
-            } else {
-                s.queue.push(track.clone())
-            }
+            s.track_menu = .None
+            s.up_next.push(move track)
             s.library_dirty = true
+        }
+        Msg.MoveUpNext { index, delta } => {
+            if swap_vec_tracks(mut s.up_next, index, delta, 0u64) {
+                s.library_dirty = true
+            }
+        }
+        Msg.RemoveUpNext { index } => {
+            if index < s.up_next.len() {
+                let next_un: Vec<SavedTrack> = []
+                for i in 0..s.up_next.len() {
+                    if i != index {
+                        next_un.push(s.up_next[i].clone())
+                    }
+                }
+                s.up_next = move next_un
+                s.library_dirty = true
+            }
+        }
+        Msg.PlayUpNextIndex { index } => {
+            if index < s.up_next.len() {
+                push_history(mut s)
+                let chosen = s.up_next[index].clone()
+                let next_un: Vec<SavedTrack> = []
+                for i in 0..s.up_next.len() {
+                    if i != index {
+                        next_un.push(s.up_next[i].clone())
+                    }
+                }
+                s.up_next = move next_un
+                s.consecutive_failures = 0
+                start_track(mut s, move chosen)
+            }
+        }
+        Msg.ClearUpNext => {
+            s.up_next = []
+            s.library_dirty = true
+        }
+        Msg.MoveQueueItem { index, delta } => {
+            let min_i: u64 = if s.now_playing.is_some() { s.queue_index + 1 } else { 0u64 }
+            if swap_vec_tracks(mut s.queue, index, delta, min_i) {
+                s.library_dirty = true
+            }
         }
         Msg.PlayQueueIndex { index } => {
             if index < s.queue.len() {
@@ -643,6 +816,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.queue = s.song_results.clone()
             } else if s.page is .AlbumDetail { album: _ } {
                 s.queue = s.album_tracks.clone()
+            } else if s.page is .CategoryDetail { category: _ } {
+                s.queue = s.category_tracks.clone()
             } else if s.page is .Playlist { index } {
                 if index < s.library.playlists.len() {
                     s.queue = s.library.playlists[index].tracks.clone()
@@ -687,8 +862,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.NextTrack => {
+            if pop_up_next(mut s) is .Some(next_t) {
+                push_history(mut s)
+                s.consecutive_failures = 0
+                start_track(mut s, move next_t)
+                return
+            }
             ensure_fallback_queue(mut s)
             if s.queue.len() > 0 {
+                push_history(mut s)
                 let next_i = next_queue_index(mut s)
                 s.queue_index = next_i
                 s.consecutive_failures = 0
@@ -697,6 +879,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.PrevTrack => {
+            if !s.play_history.is_empty() {
+                let last_i = s.play_history.len() - 1
+                let prev_t = s.play_history[last_i].clone()
+                let rest: Vec<SavedTrack> = []
+                for i in 0..last_i {
+                    rest.push(s.play_history[i].clone())
+                }
+                s.play_history = move rest
+                if s.now_playing is .Some(cur) {
+                    let next_un: Vec<SavedTrack> = [cur.clone()]
+                    for i in 0..s.up_next.len() {
+                        next_un.push(s.up_next[i].clone())
+                    }
+                    s.up_next = move next_un
+                }
+                s.consecutive_failures = 0
+                start_track(mut s, move prev_t)
+                return
+            }
             ensure_fallback_queue(mut s)
             if s.queue.len() > 0 {
                 let prev_i = if s.queue_index == 0 { s.queue.len() - 1 } else { s.queue_index - 1 }
@@ -711,7 +912,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if s.now_playing is .Some(t) {
                     start_track(mut s, t.clone())
                 }
+            } else if pop_up_next(mut s) is .Some(next_t) {
+                push_history(mut s)
+                start_track(mut s, move next_t)
             } else if s.queue.len() > 1 {
+                push_history(mut s)
                 let next_i = next_queue_index(mut s)
                 s.queue_index = next_i
                 let track = s.queue[next_i].clone()
@@ -728,6 +933,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             let title = np.title.clone()
             s.consecutive_failures += 1
+            if !s.repeat && s.consecutive_failures < 3 {
+                if pop_up_next(mut s) is .Some(next_t) {
+                    start_track(mut s, move next_t)
+                    s.playback_error = "No se pudo reproducir \"$title\" ($reason). Saltando a la siguiente..."
+                    return
+                }
+            }
             let can_auto_skip = s.queue.len() > 1
                 && !s.repeat
                 && s.consecutive_failures < 3
@@ -761,7 +973,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
         Msg.CloseOverlay => {
-            if s.show_shortcuts {
+            if s.track_menu.is_some() {
+                s.track_menu = .None
+            } else if s.show_shortcuts {
                 s.show_shortcuts = false
             } else if s.mini_mode {
                 s.mini_mode = false
@@ -904,6 +1118,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     target_ms
                 }
                 s.elapsed_ms = clamped
+                s.seek_epoch += 1
                 s.pending_seek_ms = .Some(clamped)
                 s.lyrics_off = .None
             }
@@ -920,6 +1135,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let next_raw = cur + delta_sec * 1000
                 let clamped = if next_raw < 0 { 0u64 } else if next_raw.to_u64() > s.duration_ms { s.duration_ms } else { next_raw.to_u64() }
                 s.elapsed_ms = clamped
+                s.seek_epoch += 1
                 s.pending_seek_ms = .Some(clamped)
             }
         }
@@ -928,6 +1144,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let clamped_pm = if permille > 1000 { 1000u64 } else { permille }
                 let target = (s.duration_ms * clamped_pm) / 1000
                 s.elapsed_ms = target
+                s.seek_epoch += 1
                 s.pending_seek_ms = .Some(target)
             }
         }
@@ -1000,6 +1217,28 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.album_tracks = move tracks
                 }
             }
+        }
+        Msg.CategoryTracksLoaded { category_id, tracks } => {
+            if s.page is .CategoryDetail { category } {
+                if category.id == category_id {
+                    s.category_tracks = dedupe_saved_tracks(tracks)
+                    s.category_loading = false
+                }
+            }
+        }
+        Msg.CategoryAlbumsLoaded { category_id, albums } => {
+            if !albums.is_empty() && !albums[0].thumb_url.is_empty() {
+                set_category_cover(mut s, category_id.clone(), albums[0].thumb_url.clone())
+            }
+            if s.page is .CategoryDetail { category } {
+                if category.id == category_id {
+                    s.category_albums = move albums
+                    s.category_loading = false
+                }
+            }
+        }
+        Msg.CategoryCoverLoaded { category_id, thumb_url } => {
+            set_category_cover(mut s, move category_id, move thumb_url)
         }
         Msg.ArtistProfileLoaded { browse_id, artist, top_tracks, albums } => {
             if s.page is .ArtistDetail { artist: cur } {
