@@ -4,22 +4,20 @@
 
 # BLODY
 
-**Ultra-lightweight, Spotify-style desktop music player for Linux & Windows.**  
-Built natively in [Blood](https://blood-lang.org/) and powered by YouTube Music — **no subscription, no Electron, no `ffmpeg`.**
+**Lightweight, native desktop music player for Linux & Windows.**  
+Built in [Blood](https://blood-lang.org/) `0.0.28` and powered by YouTube Music — **no Electron, no `ffmpeg`, no `yt-dlp`.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/jorrgee23/blody/ci.yml?branch=main&style=flat-square&label=CI&color=8A1C24&labelColor=050505)](https://github.com/jorrgee23/blody/actions)
 [![Blood](https://img.shields.io/badge/Blood-0.0.28-D8D2C8?style=flat-square&labelColor=050505)](https://blood-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-D8D2C8?style=flat-square&labelColor=050505)](https://github.com/jorrgee23/blody)
-[![Binary](https://img.shields.io/badge/Binary-~7.4%20MB-8A1C24?style=flat-square&labelColor=050505)](https://github.com/jorrgee23/blody)
-[![Dependencies](https://img.shields.io/badge/Runtime%20Deps-Zero-D8D2C8?style=flat-square&labelColor=050505)](#architecture)
+[![Binary](https://img.shields.io/badge/Binary-7.9%20MB-8A1C24?style=flat-square&labelColor=050505)](https://github.com/jorrgee23/blody)
+[![License](https://img.shields.io/badge/License-MIT-D8D2C8?style=flat-square&labelColor=050505)](LICENSE)
 
 </div>
 
+> **Disclaimer:** Blody is an independent, unofficial project and is **not affiliated with, endorsed by, or associated with YouTube, Google, or Spotify**. Use at your own risk in accordance with applicable terms of service.
+
 ---
-
-## Why Blody?
-
-Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and [Mochy Music](https://github.com/realidkroo/Mochy-Music) / [InnerTubeX](https://github.com/MetrolistGroup/innertubex), Blody brings a **native GPU-accelerated, ~7.4 MB** desktop music player to **Linux** and **Windows** with zero external runtime tools required (`ffmpeg` and `yt-dlp` are not needed).
 
 ## Download (v0.1.0)
 
@@ -33,27 +31,41 @@ Grab the latest portable build from **[GitHub Releases](https://github.com/jorrg
 - **Windows (`x86_64` Portable `.zip`):** unzip `blody-0.1.0-windows-x86_64.zip` and run `blody.exe`.
 - Verify downloads with the matching `.sha256` file or `SHA256SUMS.txt`.
 
+## Why Blody?
+
+Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and [Mochy Music](https://github.com/realidkroo/Mochy-Music) / [InnerTubeX](https://github.com/MetrolistGroup/innertubex), Blody delivers a **native GPU-accelerated (`7.9 MB` binary)** desktop music player for **Linux** and **Windows** with zero external runtime CLI dependencies (`ffmpeg` and `yt-dlp` are not required).
+
+### Measured Footprint (Linux `x86_64`, Vulkan/Wayland)
+
+| Metric | Measured Value |
+| :--- | :--- |
+| Release binary size (`out/blody`) | `7.9 MB` |
+| Resident memory (RSS, Explore view with 21 covers loaded) | `~151 MB` (`154,872 KB`) *(includes Vulkan/`wgpu-native` driver allocations and GPU textures)* |
+| External runtime media tools (`ffmpeg`, `yt-dlp`) | None |
+
+> Add your own desktop screenshot at `assets/screenshot.png` and embed it here: `![Blody Screenshot](assets/screenshot.png)`.
+
 ## Features
 
-- **Borderless Straight-Edge Design** — Obsidian `#050505`, Void `#0D0D10`, Surface `#17171C`, and `#212128` hover/active separation with zero excess borders, sharp `0px` geometry, high-contrast Warm Bone (`#D8D2C8`) / Soft White (`#F5F5F7`) primary buttons, and crimson (`#8A1C24` / `#A8242E`) resting accents.
-- **Dynamic Cover Color Theming** — Extracts the dominant color from the currently playing track's cover art or artist photo (WCAG-clamped to `≥ 4.5:1` contrast against white text) for subtle header gradients and legible progress bar tinting.
-- **Live Search-as-You-Type & Deduplication** — Rectangular search bar with debounced live queries (`WEB_REMIX` InnerTube), deduplicated track results, and crisp `480×480` square track cards with play/pause cover badges.
-- **Compact Table Views & 2×2 Playlist Mosaics** — Spotify-style track tables in **Liked Songs**, **Playlists**, and **Albums** (`#`, thumbnail + title/artist, album, duration, `♥`), and 2×2 cover mosaics in **Playlists** stored locally at `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows) with zero login required.
-- **Artist Profiles & Album-Grouped Songs** — Searching an artist or any song by that artist highlights the matching Artist profile card; opening it shows the artist's portrait, all songs organized by album, and smoothly shifts the UI accent color to match the artist's profile photo.
-- **Global Top Albums** — Explore shows the most-listened albums globally right now in a 4-column grid; click any album to browse and play its full YouTube Music tracklist.
-- **Settings & Real-Time 8-Band Equalizer** — Dedicated gear tab (`E` / `Ctrl + 5`) with lock-free stereo RBJ biquad filtering (`60 Hz – 16 kHz`), soft-clip protection, 6 quick presets (`Plano`, `Graves+`, `Voces`, `Electrónica`, `Rock`, `Noche`), circular **Graves / Medios / Agudos** rotary knobs, 8 straight-edge square frequency sliders, and persistence in `library.json`.
-- **Instant 0%–100% Seeking** — Uses YouTube Music HLS audio-only AAC-LC (`128–256 kbps`, skipping spatial `itag 293/294`) decoded natively via embedded `uaac.h` over `miniaudio`, avoiding the 1 MB `HTTP 403` cap on direct unauthenticated streams.
-- **Continuous Player Bar, Blody Mini & Vector Icons** — Prominent `Play/Pause` focal control, clean right-side Lyrics / Expand / Mute / Volume group, compact **Blody Mini** window with automatic fallback track selection and a flush `2px` clickable progress bar, and crisp custom canvas vector icons.
-- **Fullscreen Player & Real-Time Lyrics** — Click the currently playing song (or press `P`) to open a large centered player with side Previous/Next controls; scroll down (or press `L` / click the Lyrics button) to view synchronized real-time lyrics powered by [LRCLIB](https://lrclib.net/), starting at the current line, freely scrollable and click-to-seek.
-- **Smooth Spring Animations & Window Controls** — GPU-accelerated spring transitions for the fullscreen player, Hero ↔ Lyrics view, dynamic accent color crossfades, cover breathing scale, page entrances, and modals, plus minimalist Minimize / Maximize / Close controls (native Win32 minimize/maximize on Windows; compact Mini-Player toggle & fullscreen/maximize on Linux).
+- **Borderless Straight-Edge Design** — Obsidian `#050505`, Void `#0D0D10`, Surface `#17171C`, and `#212128` hover/active separation with zero excess borders, sharp `0px` geometry (except the 3 rotary EQ dials), crimson (`#A8242E`) left-bar navigation indicators, and high-contrast Warm Bone (`#D8D2C8`) / Soft White (`#F5F5F7`) primary buttons.
+- **Dynamic Cover Color Theming** — Extracts the dominant color from the active cover art or artist photo (WCAG-clamped to `≥ 4.5:1` contrast against white text) for subtle header and fullscreen ambient washes, while keeping progress bars strictly on the Blody crimson palette.
+- **Live Debounced Search (`300 ms`)** — Preserves previous results while loading new queries, cancels/discards stale out-of-order responses, deduplicates identical songs, and highlights matching artist profiles with a high-contrast CTA.
+- **Liked Songs, Recientes, Albums & Playlists** — Compact Spotify-style track tables (clean tracklist without redundant album column/thumbnails inside Album view), automatic cross-ID song deduplication (prevents duplicate OMV/ATV entries in Liked Songs and Recent), 2×2 cover mosaics in **Mis listas**, and a top-left `← Volver` button across detail views.
+- **Visible Queue & Gapless Preloading** — Right-side queue panel (`Q`) with one-click **Play Next (`Sig`)**, **Add to Queue (`+`)**, remove, jump-to-track, and clear upcoming controls, plus background preloading of the next track's manifest and first segment to avoid silence gaps.
+- **Session Restore & On-Disk Cover Cache** — Persists your library, EQ profile, volume, mute/shuffle/repeat flags, queue, active track, and playback position in `~/.local/share/blody/library.json` (Linux) or `%APPDATA%\blody\library.json` (Windows), and caches covers on disk under `~/.cache/blody/covers/` (Linux) or `%LOCALAPPDATA%\blody\covers\` (Windows).
+- **Artist Profiles & Global Top Albums** — Explore shows the most-listened albums globally (Apple Music Most Played RSS bridged to YouTube Music tracklists). Artist pages render progressively with album-grouped songs and live progress feedback.
+- **Real-Time 8-Band Equalizer** — Dedicated **Ecualizador** tab (`E` / `Ctrl + 5`) with lock-free stereo RBJ biquad filtering (`60 Hz`, `150 Hz`, `400 Hz`, `1 kHz`, `2.5 kHz`, `6 kHz`, `12 kHz`, `16 kHz`), soft-clip guard, 6 quick presets (`Plano`, `Graves+`, `Voces`, `Electrónica`, `Rock`, `Noche`), compact circular **Graves / Medios / Agudos** rotary knobs, 8 straight-edge square frequency sliders, and clear reset controls (`Restablecer todo (0 dB)` / `0 dB`).
+- **HLS AAC-LC Audio & Multi-Client Fallback** — Streams audio-only YouTube Music HLS **AAC-LC (`128–256 kbps`, `44.1 kHz`)** decoded natively via embedded `uaac.h` over `miniaudio` (skipping non-ADTS spatial `itag 293/294`), with automatic fallback across InnerTube clients (`VISIONOS` → `IOS` → `ANDROID_VR`), studio-version duration matching, and a visible dismissible error banner when a track cannot be played.
+- **Fullscreen Player, Dimmed Lyrics & Blody Mini** — Snappy non-overlapping transition (`P`) into a large centered cover player with `Prev` / `Play` / `Next` grouped together, synchronized LRCLIB lyrics (`L`) with dimmed inactive lines and top/bottom header fades, and a compact **Blody Mini** window with a flush `2px` clickable progress bar.
+- **System Media Keys** — **MPRIS2** over D-Bus on Linux (`org.mpris.MediaPlayer2.blody`, loaded dynamically via `libdbus-1.so.3`) and **SMTC + hardware media keys (`WM_HOTKEY`)** on Windows.
 
 ## Architecture
 
 | Package | Purpose |
 | :--- | :--- |
-| [`ytmusic/`](ytmusic/) | Native Blood YouTube Music InnerTube client (`http` + `tls.awslc` + `std.json`) for live search, localized Explore, album tracklists, and seekable HLS audio-only stream resolution. |
-| [`sound/`](sound/) | Cross-platform audio engine over [`miniaudio`](https://github.com/mackron/miniaudio) (PipeWire/PulseAudio/ALSA on Linux, WASAPI on Windows), embedded single-header AAC-LC decoder (`uaac.h`), plus pure-Blood WebM/EBML demuxer (`webm.blood`) and vendored portable C99 [`libopus`](https://opus-codec.org/). |
-| [`app/blody/`](app/blody/) | GPU-accelerated native desktop UI (`pkg/ui`: Vulkan + Wayland/XCB on Linux, Direct3D 12 + Win32 on Windows), MVU state, background worker channels, dynamic cover color extraction (`theme.blood`), and local JSON library persistence. |
+| [`ytmusic/`](ytmusic/) | Native Blood YouTube Music InnerTube client (`http` + `tls.awslc` + `std.json`) for debounced search, global Explore, album tracklists, artist profiles, LRCLIB lyrics, and multi-client HLS AAC-LC stream resolution. |
+| [`sound/`](sound/) | Cross-platform audio engine over [`miniaudio`](https://github.com/mackron/miniaudio) (PipeWire/PulseAudio/ALSA on Linux, WASAPI on Windows), lock-free 8-band RBJ biquad EQ (`blody_sound.c`), active embedded **AAC-LC** decoder (`uaac.h` / `blody_aac.c`), plus vendored C99 `libopus` and pure-Blood WebM/EBML demuxer (`webm.blood`). |
+| [`app/blody/`](app/blody/) | GPU-accelerated native desktop UI (`pkg/ui`: Vulkan + `wgpu-native` v29 on Linux, Direct3D 12 + Win32 on Windows), MVU state, background worker channels, MPRIS2/SMTC (`blody_media.c`), window controls (`blody_window.c`), disk cover cache (`covers.blood`), dynamic cover color extraction (`theme.blood`), and JSON persistence (`library.blood`). |
 
 ## Keyboard Shortcuts
 
@@ -65,72 +77,82 @@ Grab the latest portable build from **[GitHub Releases](https://github.com/jorrg
 | `Ctrl + Up` / `Ctrl + Down` | Volume Up / Down |
 | `M` | Mute / Unmute |
 | `S` / `R` | Toggle Shuffle / Repeat |
+| `Q` | Toggle Queue Panel |
 | `Ctrl + L` or `/` | Open Search |
 | `Ctrl + 1` / `2` / `3` / `4` | Search / Liked Songs / Explore / Playlists |
-| `E` or `Ctrl + 5` | Settings & 8-band Equalizer |
+| `Ctrl + 6` | Recent Tracks (`Recientes`) |
+| `E` or `Ctrl + 5` | 8-Band Equalizer (`Ecualizador`) |
 | `P` | Toggle Fullscreen Player |
 | `L` | Toggle Real-Time Lyrics *(in Fullscreen Player)* |
 | `?` / `Esc` | Open / Close Shortcuts Overlay or Fullscreen Player |
 
-## Build & Run
+## Build from Source
 
-Requires **Blood `0.0.28`** ([blood-lang.org](https://blood-lang.org/)). No external media players or CLI tools are needed at runtime.
+Requires **Blood `0.0.28`** ([blood-lang.org](https://blood-lang.org/)). No external media players or CLI tools are required at runtime.
 
-### Linux
+### Linux (`x86_64`)
 
-Install `wgpu-native` v29 into `/usr/local` for the Vulkan/Wayland GPU renderer (plus dev packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, and Vulkan), then run:
+Install development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, Vulkan, ALSA, and `clang`/`lld`, plus **`wgpu-native` v29.0.1.1** into `/usr/local` (required on Linux for the Vulkan/Wayland GPU renderer; pre-bundled inside the AppImage):
 
 ```sh
+sudo apt-get install -y \
+  clang lld pkg-config \
+  libwayland-dev libxcb1-dev libxkbcommon-dev \
+  libfreetype-dev libharfbuzz-dev libfontconfig1-dev \
+  libvulkan-dev libasound2-dev
+
+curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip" -o /tmp/wgpu.zip
+unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+sudo cp -r /tmp/wgpu/include/webgpu /usr/local/include/
+sudo cp /tmp/wgpu/lib/libwgpu_native.* /usr/local/lib/
+sudo ldconfig
+
 ./scripts/build-linux.sh
 ./scripts/install-linux.sh
 blody
 ```
 
-`install-linux.sh` installs the binary to `~/.local/bin/blody`, copies the Blody logo icons (`128×128`, `256×256`, `512×512`) into `~/.local/share/icons/hicolor/`, and installs `~/.local/share/applications/blody.desktop` (`StartupWMClass=blody`) so Wayland/X11 docks and launchers show the Blody icon.
+`install-linux.sh` installs the binary to `~/.local/bin/blody`, copies the Blody logo icons (`128×128`, `256×256`, `512×512`) into `~/.local/share/icons/hicolor/`, and installs `~/.local/share/applications/blody.desktop` (`StartupWMClass=blody`).
 
-### Windows & Checks
+### Windows (`x86_64`)
 
-On Windows, `app/blody/blody.ico` (multi-size 16–256 px) is embedded directly into the executable via `app/blody/package.blood`.
+On Windows, `pkg/ui` uses native **Direct3D 12** (no `wgpu-native` dependency required) and `app/blody/blody.ico` (16–256 px) is embedded automatically via `app/blody/package.blood`.
 
-```sh
+Prerequisites: **LLVM (`clang.exe` / `lld-link.exe`)**, **Visual Studio Build Tools (MSVC + Windows SDK)**, and **Blood `0.0.28`**:
+
+```powershell
+# Install Blood 0.0.28
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile install.ps1
+pwsh -File install.ps1 -Version 0.0.28
+
+# Verify and build release executable
 blood check
 blood test
-blood build --release blody.main -o out/blody
+blood build --release blody.main -o out\blody.exe
+.\out\blody.exe
 ```
 
-GitHub Actions automatically checks and tests both **Linux (`x86_64`)** and **Windows (`x86_64`)** on every push.
-
-### CLI Stream Probe
+### Tests & CLI Stream Probe
 
 ```sh
+blood check --all-errors
+blood test
 blood run blody.probe.main -- "Daft Punk Instant Crush"
 ```
-
-## Roadmap
-
-- [x] Blood `0.0.28` workspace + Linux & Windows CI
-- [x] Native YouTube Music InnerTube search, localized Explore & album browsing
-- [x] Zero-dependency HLS AAC-LC playback with full 0%–100% seeking (`uaac.h` + `miniaudio`)
-- [x] Minimalist sharp-edge UI, official logo branding & dynamic cover color gradients
-- [x] Cover art loading, continuous progress/volume bars & vector icons
-- [x] Keyboard shortcuts & shortcuts overlay
-- [x] Synchronized LRCLIB lyrics & fullscreen Now Playing view
-- [x] Borderless UI redesign, track tables & 2×2 playlist mosaics
-- [x] 8-band real-time equalizer with rotary tone knobs & presets
-- [x] Automated Linux AppImage & Windows ZIP release workflow
-- [ ] On-disk cover art cache
-- [ ] System media keys (MPRIS / SMTC)
-- [ ] Audio visualizer
 
 ## Palette
 
 | Swatch | Name | Hex | Usage |
 | :--- | :--- | :--- | :--- |
-| ![#050505](https://img.shields.io/badge/-%20-050505?style=flat-square) | **Obsidian** | `#050505` | Logo background |
+| ![#050505](https://img.shields.io/badge/-%20-050505?style=flat-square) | **Obsidian** | `#050505` | Sidebar & logo background |
 | ![#0D0D10](https://img.shields.io/badge/-%20-0D0D10?style=flat-square) | **Void** | `#0D0D10` | Main canvas |
 | ![#17171C](https://img.shields.io/badge/-%20-17171C?style=flat-square) | **Surface** | `#17171C` | Cards, inputs & player bar |
-| ![#D8D2C8](https://img.shields.io/badge/-%20-D8D2C8?style=flat-square) | **Warm Bone** | `#D8D2C8` | Logo stem & wordmark |
-| ![#8A1C24](https://img.shields.io/badge/-%20-8A1C24?style=flat-square) | **Blody Crimson** | `#8A1C24` | Logo accent & resting theme |
+| ![#D8D2C8](https://img.shields.io/badge/-%20-D8D2C8?style=flat-square) | **Warm Bone** | `#D8D2C8` | Primary buttons & wordmark |
+| ![#A8242E](https://img.shields.io/badge/-%20-A8242E?style=flat-square) | **Blody Crimson** | `#A8242E` | Active nav bar, progress bar & EQ accent |
+
+## License
+
+Licensed under the [MIT License](LICENSE).
 
 ---
 

@@ -21,13 +21,17 @@ Package {
         Dep { name: "image", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["blody_win_*"]
+        symbols: ["blody_win_*", "blody_media_*"]
         common: Link {
-            c_sources: ["c/blody_window.c"]
+            c_sources: ["c/blody_window.c", "c/blody_media.c"]
             c_flags: ["-std=c17", "-O2", "-Wno-unused-parameter"]
         }
+        linux: Link {
+            libs: ["dl"]
+            ld_flags: ["-pthread"]
+        }
         windows: Link {
-            libs: ["user32"]
+            libs: ["user32", "ole32"]
         }
     }
 }

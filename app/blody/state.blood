@@ -5,6 +5,7 @@ pub enum Page {
     Explore
     Search
     Liked
+    Recent
     Playlists
     Playlist { index: u64 }
     Settings
@@ -59,6 +60,7 @@ pub enum Msg {
     GoExplore
     GoSearch
     GoLiked
+    GoRecent
     GoPlaylists
     GoSettings
     EqToggleEnabled
@@ -73,7 +75,15 @@ pub enum Msg {
     OpenArtist { artist: SavedArtist }
     OpenArtistByName { name: str }
     PlayAllArtist
+    PlayCollection { tracks: Vec<SavedTrack> }
     PlayTrackWithQueue { track: SavedTrack, queue: Vec<SavedTrack> }
+    ToggleQueue
+    PlayNext { track: SavedTrack }
+    AddToQueue { track: SavedTrack }
+    PlayQueueIndex { index: u64 }
+    RemoveFromQueue { index: u64 }
+    ClearUpcomingQueue
+    DismissError
     SetQuery { text: str }
     SubmitSearch
     QuickSearch { query: str }
@@ -112,7 +122,7 @@ pub enum Msg {
     CreatePlaylist
     AddCurrentToPlaylist { index: u64 }
     SearchSongsDone { seq: u64, tracks: Vec<SavedTrack>, artist: Option<SavedArtist> }
-    SearchFailed { detail: str }
+    SearchFailed { seq: u64, detail: str }
     ExploreLoaded { albums: Vec<SavedAlbum> }
     AlbumTracksLoaded { browse_id: str, tracks: Vec<SavedTrack> }
     ArtistProfileLoaded { browse_id: str, artist: SavedArtist, top_tracks: Vec<SavedTrack>, albums: Vec<SavedAlbum> }
@@ -151,8 +161,11 @@ pub struct State {
     pub now_playing: Option<SavedTrack> = .None
     pub playing: bool = false
     pub player_status: str = "Listo"
+    pub playback_error: str = ""
+    pub show_queue: bool = false
     pub elapsed_ms: u64 = 0
     pub duration_ms: u64 = 0
+    pub restored_track_unloaded: bool = false
     pub shuffle: bool = false
     pub repeat: bool = false
     pub muted: bool = false
@@ -184,6 +197,7 @@ pub struct State {
     pub pending_artist_load: Option<SavedArtist> = .None
     pub pending_artist_lookup: Option<str> = .None
     pub pending_play: Option<SavedTrack> = .None
+    pub pending_play_start_ms: u64 = 0
     pub pending_lyrics: Option<SavedTrack> = .None
     pub pending_toggle_pause: bool = false
     pub pending_volume: Option<f32> = .None
@@ -267,10 +281,12 @@ pub fn format_ms(ms: u64) -> str {
     }
 }
 
-fn start_track(mut s: State, move track: SavedTrack) {
+fn start_track(mut s: State, move track: SavedTrack, start_ms: u64 = 0) {
     s.library.record_recent(track)
     s.library_dirty = true
-    s.elapsed_ms = 0
+    s.playback_error = ""
+    s.restored_track_unloaded = false
+    s.elapsed_ms = start_ms
     s.duration_ms = track.duration_sec * 1000
     s.lyrics_track_id = track.id.clone()
     s.lyrics_loading = true
@@ -280,7 +296,31 @@ fn start_track(mut s: State, move track: SavedTrack) {
     s.now_playing = .Some(track.clone())
     s.playing = true
     s.player_status = "Cargando..."
+    s.pending_play_start_ms = start_ms
     s.pending_play = .Some(move track)
+}
+
+pub fn sync_session_to_library(mut s: State) {
+    let cur: Vec<SavedTrack> = []
+    if s.now_playing is .Some(t) {
+        cur.push(t.clone())
+    }
+    let q_cap: u64 = if s.queue.len() < 100 { s.queue.len() } else { 100 }
+    let q_saved: Vec<SavedTrack> = []
+    for i in 0..q_cap {
+        q_saved.push(s.queue[i].clone())
+    }
+    s.library.session = PlaybackSession {
+        current_track: move cur
+        elapsed_ms: s.elapsed_ms
+        duration_ms: s.duration_ms
+        queue: move q_saved
+        queue_index: if s.queue_index < q_cap { s.queue_index } else { 0 }
+        volume: s.volume
+        muted: s.muted
+        shuffle: s.shuffle
+        repeat: s.repeat
+    }
 }
 
 fn next_queue_index(mut s: State) -> u64 {
@@ -289,7 +329,7 @@ fn next_queue_index(mut s: State) -> u64 {
         return 0
     }
     if s.shuffle {
-        s.shuffle_seed = s.shuffle_seed * 6364136223846793005 + 1442695040888963407
+        s.shuffle_seed = std.u64.wrapping_add(std.u64.wrapping_mul(s.shuffle_seed, 6364136223846793005u64), 1442695040888963407u64)
         let cand = (s.shuffle_seed >> 16) % n
         if cand == s.queue_index { (cand + 1) % n } else { cand }
     } else {
@@ -363,6 +403,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.GoExplore => s.page = .Explore
         Msg.GoSearch => s.page = .Search
         Msg.GoLiked => s.page = .Liked
+        Msg.GoRecent => s.page = .Recent
         Msg.GoPlaylists => s.page = .Playlists
         Msg.GoSettings => s.page = .Settings
         Msg.EqToggleEnabled => {
@@ -457,6 +498,93 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 start_track(mut s, move first)
             }
         }
+        Msg.PlayCollection { tracks } => {
+            if !tracks.is_empty() {
+                let first = tracks[0].clone()
+                s.queue = move tracks
+                s.queue_index = 0
+                start_track(mut s, move first)
+            }
+        }
+        Msg.ToggleQueue => {
+            s.show_queue = !s.show_queue
+        }
+        Msg.PlayNext { track } => {
+            if s.queue.is_empty() {
+                if s.now_playing is .Some(np) {
+                    s.queue = [np.clone(), track.clone()]
+                    s.queue_index = 0
+                } else {
+                    s.queue = [track.clone()]
+                    s.queue_index = 0
+                    start_track(mut s, move track)
+                    return
+                }
+            } else {
+                let insert_at = if s.queue_index + 1 <= s.queue.len() { s.queue_index + 1 } else { s.queue.len() }
+                let next_q: Vec<SavedTrack> = []
+                for i in 0..s.queue.len() {
+                    if i == insert_at {
+                        next_q.push(track.clone())
+                    }
+                    next_q.push(s.queue[i].clone())
+                }
+                if insert_at >= s.queue.len() {
+                    next_q.push(track.clone())
+                }
+                s.queue = move next_q
+            }
+            s.library_dirty = true
+        }
+        Msg.AddToQueue { track } => {
+            if s.queue.is_empty() {
+                if s.now_playing is .Some(np) {
+                    s.queue = [np.clone(), track.clone()]
+                    s.queue_index = 0
+                } else {
+                    s.queue = [track.clone()]
+                    s.queue_index = 0
+                }
+            } else {
+                s.queue.push(track.clone())
+            }
+            s.library_dirty = true
+        }
+        Msg.PlayQueueIndex { index } => {
+            if index < s.queue.len() {
+                s.queue_index = index
+                let t = s.queue[index].clone()
+                start_track(mut s, move t)
+            }
+        }
+        Msg.RemoveFromQueue { index } => {
+            if index < s.queue.len() && index != s.queue_index {
+                let next_q: Vec<SavedTrack> = []
+                for i in 0..s.queue.len() {
+                    if i != index {
+                        next_q.push(s.queue[i].clone())
+                    }
+                }
+                if index < s.queue_index && s.queue_index > 0 {
+                    s.queue_index -= 1
+                }
+                s.queue = move next_q
+                s.library_dirty = true
+            }
+        }
+        Msg.ClearUpcomingQueue => {
+            if s.queue_index + 1 < s.queue.len() {
+                let keep: Vec<SavedTrack> = []
+                for i in 0..(s.queue_index + 1) {
+                    keep.push(s.queue[i].clone())
+                }
+                s.queue = move keep
+                s.library_dirty = true
+            }
+        }
+        Msg.DismissError => {
+            s.playback_error = ""
+        }
         Msg.PlayTrackWithQueue { track, queue } => {
             s.queue = move queue
             s.queue_index = 0
@@ -495,6 +623,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.PlayTrack { track } => {
             if s.page is .Liked {
                 s.queue = s.library.liked.clone()
+            } else if s.page is .Recent {
+                s.queue = s.library.recent.clone()
             } else if s.page is .Search {
                 s.queue = s.song_results.clone()
             } else if s.page is .AlbumDetail { album: _ } {
@@ -507,7 +637,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.queue = s.library.recent.clone()
             }
             for i in 0..s.queue.len() {
-                if s.queue[i].id == track.id {
+                if SavedTrack.same_song(s.queue[i], track) {
                     s.queue_index = i
                     break
                 }
@@ -515,10 +645,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             start_track(mut s, move track)
         }
         Msg.TogglePlay => {
-            if s.now_playing.is_some() {
-                s.playing = !s.playing
-                s.player_status = if s.playing { "Reproduciendo" } else { "Pausado" }
-                s.pending_toggle_pause = true
+            if s.now_playing is .Some(np) {
+                if s.restored_track_unloaded {
+                    let resume_ms = s.elapsed_ms
+                    start_track(mut s, np.clone(), resume_ms)
+                } else {
+                    s.playing = !s.playing
+                    s.player_status = if s.playing { "Reproduciendo" } else { "Pausado" }
+                    s.pending_toggle_pause = true
+                }
             } else if mini_display_track(s) is .Some((t, _)) {
                 ensure_fallback_queue(mut s)
                 if s.queue.is_empty() {
@@ -775,16 +910,18 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.SearchSongsDone { seq, tracks, artist } => {
-            if seq >= s.search_seq {
+            if seq == s.search_seq && !s.query.trim().is_empty() {
                 s.searching = false
                 s.search_error = ""
                 s.song_results = move tracks
                 s.search_artist = move artist
             }
         }
-        Msg.SearchFailed { detail } => {
-            s.searching = false
-            s.search_error = move detail
+        Msg.SearchFailed { seq, detail } => {
+            if seq == s.search_seq && !s.query.trim().is_empty() {
+                s.searching = false
+                s.search_error = move detail
+            }
         }
         Msg.ExploreLoaded { albums } => {
             s.explore_loading = false
@@ -830,6 +967,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.PlayerUpdate { playing, status } => {
             s.playing = playing
+            if status.starts_with("Error:") {
+                s.playback_error = status.clone()
+            } else if status.starts_with("AAC") || status == "Reproduciendo" {
+                s.playback_error = ""
+            }
             s.player_status = move status
         }
         Msg.ProgressUpdate { elapsed_ms, duration_ms } => {

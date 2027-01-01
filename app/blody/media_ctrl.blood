@@ -1,0 +1,16 @@
+namespace blody
+
+pub shareable extern service MediaCtrl {
+    fn init() -> u64 = "blody_media_init"
+    fn shutdown() = "blody_media_shutdown"
+    fn update(
+        title: [u8],
+        artist: [u8],
+        album: [u8],
+        art_url: [u8],
+        duration_ms: u64,
+        position_ms: u64,
+        playing: u32,
+    ) = "blody_media_update"
+    fn poll(mut arg_ms: i64) -> i32 = "blody_media_poll"
+}

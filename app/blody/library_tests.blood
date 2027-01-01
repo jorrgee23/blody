@@ -136,3 +136,68 @@ test "library eq defaults on legacy json and roundtrips custom bands" {
     assert(s.library.eq.preset == "Plano")
     assert(s.library.eq.bands[0] == 0.0)
 }
+
+test "same_song and dedupe collapse duplicate YouTube IDs in liked and recent" {
+    let omv = SavedTrack {
+        id: "bpOSxM0rNPM"
+        title: "Do I Wanna Know?"
+        artist: "Arctic Monkeys"
+        album: "AM"
+        duration_sec: 273
+        thumb_url: ""
+    }
+    let atv = SavedTrack {
+        id: "pqrUQrAcfo4"
+        title: "Do I Wanna Know?"
+        artist: "Arctic Monkeys"
+        album: "AM"
+        duration_sec: 273
+        thumb_url: ""
+    }
+    assert(SavedTrack.same_song(omv, atv))
+
+    let lib = Library {
+        liked: [omv.clone(), atv.clone()]
+        recent: [atv.clone(), omv.clone()]
+        playlists: []
+    }
+    assert(lib.dedupe())
+    assert(lib.liked.len() == 1)
+    assert(lib.recent.len() == 1)
+    assert(lib.is_liked_track(atv))
+    assert(!lib.toggle_like(atv))
+    assert(lib.liked.is_empty())
+}
+
+test "queue operations and stale search discard work cleanly" {
+    let t1 = SavedTrack { id: "t1", title: "One", artist: "A", album: "", duration_sec: 180, thumb_url: "" }
+    let t2 = SavedTrack { id: "t2", title: "Two", artist: "B", album: "", duration_sec: 200, thumb_url: "" }
+    let t3 = SavedTrack { id: "t3", title: "Three", artist: "C", album: "", duration_sec: 220, thumb_url: "" }
+
+    let s = State {}
+    on(mut s, Msg.PlayTrackWithQueue { track: t1.clone(), queue: [t1.clone(), t2.clone()] }, mut ui.Cmds.new<Msg>())
+    assert(s.queue.len() == 2)
+    on(mut s, Msg.PlayNext { track: t3.clone() }, mut ui.Cmds.new<Msg>())
+    assert(s.queue.len() == 3 && s.queue[1].id == "t3")
+    on(mut s, Msg.RemoveFromQueue { index: 1 }, mut ui.Cmds.new<Msg>())
+    assert(s.queue.len() == 2 && s.queue[1].id == "t2")
+
+    // Preserves previous search results while typing and discards stale responses
+    s.query = "Arctic"
+    s.search_seq = 5
+    s.song_results = [t1.clone()]
+    on(mut s, Msg.SetQuery { text: "Arctic M" }, mut ui.Cmds.new<Msg>())
+    assert(s.song_results.len() == 1)
+    on(mut s, Msg.SearchSongsDone { seq: 4, tracks: [t2.clone()], artist: .None }, mut ui.Cmds.new<Msg>())
+    assert(s.song_results[0].id == "t1")
+    on(mut s, Msg.SearchSongsDone { seq: 5, tracks: [t3.clone()], artist: .None }, mut ui.Cmds.new<Msg>())
+    assert(s.song_results[0].id == "t3")
+}
+
+test "url_cache_key hashes long URLs without overflow" {
+    let k1 = url_cache_key("https://yt3.googleusercontent.com/J67cuSWAzGMlj8d9orcAZjPHsl8RWcXIXkT1d8mGmx9jmXPvXkYpFzuLnucmaqJwVMqxPlSq1GbqPeQy=w480-h480-c-l90-rj")
+    let k2 = url_cache_key("https://yt3.googleusercontent.com/7a03Ybk8vbe8c4dl4E8l77Y4e9aEWjQvTfOAdLdXxsnjZ57gYQ8FsKra9SgXAHT-jtiwuq6lukCfbRKL=w480-h480-c-l90-rj")
+    assert(k1.len() == 16)
+    assert(k2.len() == 16)
+    assert(k1 != k2)
+}

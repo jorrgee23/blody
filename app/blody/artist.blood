@@ -19,11 +19,16 @@ pub fn draw_search_artist_card(s: State, artist: SavedArtist, covers: Covers, fa
     let st_caps = v.style(ui.Style { color: .Some(c_bone()), font: font_caps() })
     let st_name = v.style(ui.Style { color: .Some(c_fg()), font: ui.Font { size_pt: 20.0, face: ui.FACE_BOLD, explicit_face: true } })
     let st_sub = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
-    let st_cta = v.style(ui.Style {
+    let st_cta_box = v.style(ui.Style {
         bg: .Some(c_bone())
+        hover_bg: .Some(c_soft_white())
         border_w: 0.0
         radius: 0.0
         pad: ui.Insets.xy(14.0, 8.0)
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    let st_cta_txt = v.style(ui.Style {
         color: .Some(c_obsidian())
         font: font_bold()
     })
@@ -38,7 +43,9 @@ pub fn draw_search_artist_card(s: State, artist: SavedArtist, covers: Covers, fa
                 let sub = if artist.subtitle.is_empty() { "Artista" } else { artist.subtitle }
                 v.text("sr_art_s", sub, st_sub)
             }
-            v.text("sr_art_cta", "Ver perfil y álbumes →", st_cta)
+            v.row("sr_art_cta_box", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: st_cta_box }) { mut v =>
+                v.text("sr_art_cta", "Ver perfil y álbumes →", st_cta_txt)
+            }
         }
     }
 }
@@ -99,26 +106,39 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
     let st_num = v.style(ui.Style { color: .Some(c_dim()), font: font_mono() })
     let st_num_on = v.style(ui.Style { color: .Some(c_crimson_bright()), font: font_mono() })
 
+    let loaded_count: u64 = 0
+    for li in 0..s.artist_albums.len() {
+        if s.artist_albums[li].loaded {
+            loaded_count += 1
+        }
+    }
+
     v.col("ar_page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-        // Artist Hero Header tinted by profile photo color
-        v.col("ar_hdr", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: st_hdr }) { mut v =>
+        // Artist Hero Header tinted by profile photo color (back button always top-left)
+        v.col("ar_hdr", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: st_hdr }) { mut v =>
+            v.row("ar_back_row", ui.Box { w: .Fill, h: .Hug, justify: .Start }) { mut v =>
+                v.button_box("ar_back", "← Volver", .Hug, .Hug, btn_style(mut v, false, accent), Msg.GoSearch)
+            }
             v.row("ar_top", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center }) { mut v =>
-                v.col("ar_pf_frame", ui.Box { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 140.0 }, style: st_frame }) { mut v =>
-                    draw_cover(mut v, covers, "ar_pf_cov", prof.thumb_url, 140.0)
+                v.col("ar_pf_frame", ui.Box { w: .Fixed { pt: 132.0 }, h: .Fixed { pt: 132.0 }, style: st_frame }) { mut v =>
+                    draw_cover(mut v, covers, "ar_pf_cov", prof.thumb_url, 132.0)
                 }
                 v.col("ar_meta", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
                     v.text("ar_k", "ARTISTA", st_caps)
                     v.text("ar_n", prof.name, st_name)
                     let base_sub = if prof.subtitle.is_empty() { "Artista" } else { prof.subtitle }
-                    let sub = if s.artist_albums.len() > 0 {
+                    let sub = if s.artist_loading {
+                        "$base_sub  •  Cargando álbumes..."
+                    } else if s.artist_albums.len() > 0 && loaded_count < s.artist_albums.len() {
+                        "$base_sub  •  Cargando pistas ($loaded_count/${s.artist_albums.len()})..."
+                    } else if s.artist_albums.len() > 0 {
                         "$base_sub  •  ${s.artist_albums.len()} álbumes"
                     } else {
                         base_sub
                     }
                     v.text("ar_s", sub, st_muted)
                     v.row("ar_btns", ui.Box { w: .Hug, h: .Hug, gap: 10.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                        v.button_box("ar_play_all", "▶ Reproducir todo", .Hug, .Hug, btn_style(mut v, true, accent), Msg.PlayAllArtist)
-                        v.button_box("ar_back", "← Volver a Búsqueda", .Hug, .Hug, btn_style(mut v, false, accent), Msg.GoSearch)
+                        v.button_box("ar_play_all", "▶ Reproducir", .Hug, .Hug, btn_style(mut v, true, accent), Msg.PlayAllArtist)
                     }
                 }
             }
@@ -164,9 +184,9 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                         } else {
                             for ti in 0..grp.tracks.len() {
                                 let t = grp.tracks[ti]
-                                let is_cur = if s.now_playing is .Some(np) { np.id == t.id } else { false }
-                                let liked = s.library.is_liked(t.id)
-                                v.row("ar_alb_${ai}_tr_$ti", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: if is_cur { st_tr_on } else { st_tr } }) { mut v =>
+                                let is_cur = if s.now_playing is .Some(np) { SavedTrack.same_song(np, t) } else { false }
+                                let liked = s.library.is_liked_track(t)
+                                v.row("ar_alb_${ai}_tr_$ti", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: if is_cur { st_tr_on } else { st_tr } }) { mut v =>
                                     if is_cur {
                                         v.on_click(Msg.OpenFullscreenPlayer)
                                     } else {
@@ -182,6 +202,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                             v.text("ar_ta_${ai}_$ti", t.artist, st_dim)
                                         }
                                     }
+                                    draw_queue_mini_btns(mut v, "ar_tq_${ai}_$ti", t)
                                     v.text("ar_td_${ai}_$ti", format_duration(t.duration_sec), st_num)
                                     draw_like_btn(mut v, "ar_tl_${ai}_$ti", liked, accent, t, 28.0)
                                 }
@@ -191,7 +212,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                 }
             }
         } else if !s.artist_top_tracks.is_empty() {
-            draw_track_table(s, accent, covers, mut v, "ar_top", s.artist_top_tracks)
+            draw_track_table(s, accent, covers, mut v, "ar_top", s.artist_top_tracks, false)
         } else {
             v.col("ar_empty", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
                 v.text("ar_empty_t", "No se encontraron álbumes para este artista.", st_muted)

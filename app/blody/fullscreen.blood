@@ -2,7 +2,7 @@ namespace blody
 
 fn font_fs_title() -> ui.Font { ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, explicit_face: true } }
 fn font_fs_artist() -> ui.Font { ui.Font { size_pt: 14.5, face: ui.FACE_REGULAR, explicit_face: true } }
-fn font_lyric_active() -> ui.Font { ui.Font { size_pt: 22.0, face: ui.FACE_BOLD, explicit_face: true } }
+fn font_lyric_active() -> ui.Font { ui.Font { size_pt: 23.0, face: ui.FACE_BOLD, explicit_face: true } }
 fn font_lyric_plain() -> ui.Font { ui.Font { size_pt: 20.0, face: ui.FACE_SEMIBOLD, explicit_face: true } }
 
 fn wrap_lyric_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> Vec<str> {
@@ -83,14 +83,6 @@ fn draw_fs_header(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
 }
 
 fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) {
-    let st_side_btn = v.style(ui.Style {
-        bg: .Some(c_surface())
-        hover_bg: .Some(c_surface_hover())
-        border_w: 0.0
-        radius: 0.0
-        animate: true
-        transition: .Curve(motion.SWIFT.enter)
-    })
     let st_icon_btn = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(c_surface_hover())
@@ -115,7 +107,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
-    let cov_scale = std.f32.clamp(v.spring("fs_cov_scale", if s.playing { 1.0 } else { 0.92 }, motion.POP), 0.85, 1.08)
+    let cov_scale = std.f32.clamp(v.spring("fs_cov_scale", if s.playing { 1.0 } else { 0.94 }, motion.POP), 0.88, 1.05)
     let st_cov_frame = v.style(ui.Style {
         bg: .Some(c_surface())
         border_w: 0.0
@@ -138,7 +130,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
         transition: .Curve(motion.SWIFT.enter)
     })
 
-    let side = std.f32.clamp(std.f32.min(s.win_w * 0.34, s.win_h * 0.42), 200.0, 380.0)
+    let side = std.f32.clamp(std.f32.min(s.win_w * 0.44, s.win_h * 0.48), 260.0, 440.0)
     let bar_w = std.f32.clamp(s.win_w * 0.50, 320.0, 660.0)
     let raw_ratio: f32 = if s.duration_ms > 0 {
         std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
@@ -152,20 +144,10 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
 
     v.col("fs_hero_wrap", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         v.stack("fs_hero", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.col("fs_center", ui.Box { w: .Fill, h: .Fill, gap: 22.0, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 16.0) }) { mut v =>
-                // Cover flanked by Prev / Next buttons
-                v.row("fs_art_row", ui.Box { w: .Hug, h: .Hug, gap: 36.0, align: .Center, justify: .Center }) { mut v =>
-                    v.row("fs_prev", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center, style: st_side_btn }) { mut v =>
-                        v.on_click(Msg.PrevTrack)
-                        icon_prev(mut v, "fs_prev_ic", 24.0, c_fg())
-                    }
-                    v.col("fs_cov_frame", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st_cov_frame }) { mut v =>
-                        draw_cover(mut v, covers, "fs_cov", t.thumb_url, side)
-                    }
-                    v.row("fs_next", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center, style: st_side_btn }) { mut v =>
-                        v.on_click(Msg.NextTrack)
-                        icon_next(mut v, "fs_next_ic", 24.0, c_fg())
-                    }
+            v.col("fs_center", ui.Box { w: .Fill, h: .Fill, gap: 18.0, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 12.0) }) { mut v =>
+                // Larger centered cover art (prev/next moved next to play/pause)
+                v.col("fs_cov_frame", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st_cov_frame }) { mut v =>
+                    draw_cover(mut v, covers, "fs_cov", t.thumb_url, side)
                 }
 
                 // Title & Artist
@@ -175,22 +157,26 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                     v.text("fs_artist", sub, st_artist)
                 }
 
-                // Large continuous progress bar
+                // Large continuous progress bar (fixed Blody crimson palette)
                 v.row("fs_prog_row", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
                     v.col("fs_t_el_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .End }) { mut v =>
                         v.text("fs_t_el", format_ms(s.elapsed_ms), st_time)
                     }
-                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, accent.progress_color(), true)
+                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, c_crimson_bright(), true)
                     v.col("fs_t_tot_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .Start }) { mut v =>
                         v.text("fs_t_tot", format_ms(s.duration_ms), st_time)
                     }
                 }
 
-                // Transport & Utility Row
-                v.row("fs_ctrl_row", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+                // Transport & Utility Row: Prev & Next directly flanking Play/Pause
+                v.row("fs_ctrl_row", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
                     v.row("fs_shuf", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.shuffle { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleShuffle)
-                        icon_shuffle(mut v, "fs_shuf_ic", 18.0, if s.shuffle { c_crimson_bright() } else { c_muted() })
+                        icon_shuffle(mut v, "fs_shuf_ic", 17.0, if s.shuffle { c_crimson_bright() } else { c_muted() })
+                    }
+                    v.row("fs_prev", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                        v.on_click(Msg.PrevTrack)
+                        icon_prev(mut v, "fs_prev_ic", 20.0, c_fg())
                     }
                     v.row("fs_play", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
                         v.on_click(Msg.TogglePlay)
@@ -200,11 +186,15 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                             icon_play(mut v, "fs_play_ic", 22.0, c_obsidian())
                         }
                     }
+                    v.row("fs_next", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                        v.on_click(Msg.NextTrack)
+                        icon_next(mut v, "fs_next_ic", 20.0, c_fg())
+                    }
                     v.row("fs_rep", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.repeat { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleRepeat)
-                        icon_repeat(mut v, "fs_rep_ic", 18.0, if s.repeat { c_crimson_bright() } else { c_muted() })
+                        icon_repeat(mut v, "fs_rep_ic", 17.0, if s.repeat { c_crimson_bright() } else { c_muted() })
                     }
-                    let liked = s.library.is_liked(t.id)
+                    let liked = s.library.is_liked_track(t)
                     draw_like_btn(mut v, "fs_like", liked, accent, t, 36.0)
                     let is_muted = s.muted || s.volume < 0.01
                     v.row("fs_mute", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
@@ -322,13 +312,13 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
                 v.col("fs_m_el_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .End }) { mut v =>
                     v.text("fs_m_el", format_ms(s.elapsed_ms), st_time)
                 }
-                draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, accent.progress_color(), true)
+                draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, c_crimson_bright(), true)
                 v.col("fs_m_tot_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .Start }) { mut v =>
                     v.text("fs_m_tot", format_ms(s.duration_ms), st_time)
                 }
             }
             v.space()
-            let liked = s.library.is_liked(t.id)
+            let liked = s.library.is_liked_track(t)
             draw_like_btn(mut v, "fs_m_like", liked, accent, t, 32.0)
         }
         v.rect("fs_mini_sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
@@ -441,8 +431,8 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                 }
 
                 let st_row_active = v.style(ui.Style {
-                    bg: .Some(accent.surface_tint(c_bg(), 0.18))
-                    hover_bg: .Some(accent.surface_tint(c_surface_hover(), 0.24))
+                    bg: .Some(ui.Color.srgb(255, 255, 255, 0.03))
+                    hover_bg: .Some(c_row_hover())
                     radius: 0.0
                     pad: ui.Insets.xy(14.0, 9.0)
                     animate: true
@@ -450,17 +440,33 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                 })
                 let st_row_idle = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
-                    hover_bg: .Some(c_surface_hover())
+                    hover_bg: .Some(c_row_hover())
                     radius: 0.0
                     pad: ui.Insets.xy(14.0, 9.0)
                     animate: true
                     transition: .Curve(motion.SWIFT.enter)
                 })
-                let st_bar_on = v.style(ui.Style { bg: .Some(accent.progress_color()), radius: 0.0 })
+                let st_bar_on = v.style(ui.Style { bg: .Some(c_crimson_bright()), radius: 0.0 })
                 let st_bar_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 0.0 })
-                let st_txt_active = v.style(ui.Style { color: .Some(c_fg()), font: f })
-                let st_txt_past = v.style(ui.Style { color: .Some(c_dim()), font: f })
-                let st_txt_next = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xC2BDB5, 1.0)), font: f })
+                let st_txt_active = v.style(ui.Style { color: .Some(c_soft_white()), font: f })
+                let st_txt_past = v.style(ui.Style { color: .Some(ui.Color.srgb(244, 241, 236, 0.28)), font: f })
+                let st_txt_next = v.style(ui.Style { color: .Some(ui.Color.srgb(244, 241, 236, 0.40)), font: f })
+                let st_fade_top = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: c_bg()
+                        to: ui.Color.srgb(13, 13, 16, 0.0)
+                        vertical: true
+                    })
+                    radius: 0.0
+                })
+                let st_fade_bot = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: ui.Color.srgb(13, 13, 16, 0.0)
+                        to: c_bg()
+                        vertical: true
+                    })
+                    radius: 0.0
+                })
 
                 v.stack("fs_ly_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.list("fs_ly_list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
@@ -493,6 +499,15 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                                 }
                             }
                         }
+                    }
+                    // Smooth fade under header and at bottom edge
+                    v.col("ly_fade_top_w", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+                        v.decorative()
+                        v.rect("ly_fade_top", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, style: st_fade_top })
+                    }
+                    v.col("ly_fade_bot_w", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                        v.decorative()
+                        v.rect("ly_fade_bot", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, style: st_fade_bot })
                     }
                     v.on_input { move ev =>
                         match ev.kind {
@@ -542,7 +557,15 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                     sticky: .None
                     count: count
                 }
-                let st_plain = v.style(ui.Style { color: .Some(c_bone()), font: f })
+                let st_plain = v.style(ui.Style { color: .Some(ui.Color.srgb(244, 241, 236, 0.72)), font: f })
+                let st_fade_top = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient {
+                        from: c_bg()
+                        to: ui.Color.srgb(13, 13, 16, 0.0)
+                        vertical: true
+                    })
+                    radius: 0.0
+                })
 
                 v.stack("fs_pl_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.list("fs_pl_list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
@@ -565,6 +588,10 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                             }
                         }
                     }
+                    v.col("pl_fade_top_w", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+                        v.decorative()
+                        v.rect("pl_fade_top", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, style: st_fade_top })
+                    }
                     v.on_input { move ev =>
                         match ev.kind {
                             .Wheel { dy, .. } => ui.Reply.Send(Msg.LyricsWheel { dy, cur_off: off, max_off: max_y })
@@ -577,48 +604,44 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
     }
 }
 
-pub fn draw_fullscreen_player(s: State, covers: Covers, accent: ThemeColor, fs_t: f32, mut v: ui.View<Msg>) {
+pub fn draw_fullscreen_player(s: State, covers: Covers, accent: ThemeColor, fs_alpha: f32, mut v: ui.View<Msg>) {
     let .Some(t) = s.now_playing else { return }
-    let t_clamped = std.f32.clamp(fs_t, 0.0, 1.0)
+    let t_clamped = std.f32.clamp(fs_alpha, 0.0, 1.0)
     let st_bg = v.style(ui.Style {
         gradient: .Some(ui.Gradient {
-            from: accent.surface_tint(c_bg(), 0.24)
+            from: accent.surface_tint(c_bg(), 0.22)
             to: c_bg()
             vertical: true
         })
         radius: 0.0
-        overlay: true
         blocks_input: s.fullscreen_player
-        group_opacity: true
+        group_opacity: t_clamped < 0.995
         opacity: t_clamped
-        scale: 0.95 + 0.05 * t_clamped
-        pad: ui.Insets { left: 0.0, top: (1.0 - t_clamped) * 48.0, right: 0.0, bottom: 0.0, specified: true }
+        pad: ui.Insets { left: 0.0, top: (1.0 - t_clamped) * 14.0, right: 0.0, bottom: 0.0, specified: true }
     })
 
-    let ly_t = std.f32.clamp(v.spring("fs_ly_open", if s.fs_show_lyrics { 1.0 } else { 0.0 }, motion.GLIDE), 0.0, 1.0)
+    let ly_t = std.f32.clamp(v.spring("fs_ly_open", if s.fs_show_lyrics { 1.0 } else { 0.0 }, motion.SWIFT), 0.0, 1.0)
 
     v.col("fs_overlay", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_bg }) { mut v =>
         draw_fs_header(s, accent, mut v)
         v.stack("fs_stages", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if ly_t < 0.99 {
+            if ly_t < 0.5 {
                 let st_hero_wrap = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
                     radius: 0.0
-                    opacity: std.f32.clamp(1.0 - ly_t, 0.0, 1.0)
-                    scale: 1.0 - 0.04 * ly_t
-                    group_opacity: ly_t > 0.005
+                    opacity: std.f32.clamp(1.0 - ly_t * 2.0, 0.0, 1.0)
+                    group_opacity: ly_t > 0.01
                 })
                 v.col("fs_hero_anim", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_hero_wrap }) { mut v =>
                     draw_fs_hero(s, t, accent, covers, mut v)
                 }
-            }
-            if s.fs_show_lyrics || ly_t > 0.01 {
+            } else {
                 let st_ly_wrap = v.style(ui.Style {
                     bg: .Some(ui.Color.clear())
                     radius: 0.0
-                    opacity: ly_t
-                    group_opacity: ly_t < 0.995
-                    pad: ui.Insets { left: 0.0, top: (1.0 - ly_t) * 40.0, right: 0.0, bottom: 0.0, specified: true }
+                    opacity: std.f32.clamp((ly_t - 0.5) * 2.0, 0.0, 1.0)
+                    group_opacity: ly_t < 0.99
+                    pad: ui.Insets { left: 0.0, top: (1.0 - ly_t) * 20.0, right: 0.0, bottom: 0.0, specified: true }
                 })
                 v.col("fs_ly_anim", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_ly_wrap }) { mut v =>
                     draw_fs_lyrics_stage(s, t, accent, covers, mut v)

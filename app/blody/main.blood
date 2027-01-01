@@ -19,12 +19,18 @@ enum LyricsJob {
 }
 
 enum PlayerCmd {
-    Play { track: SavedTrack }
+    Play { track: SavedTrack, start_ms: u64 }
     TogglePause
     SetVolume { vol: f32 }
     SetEq { enabled: bool, bands: Vec<f32> }
     Seek { target_ms: u64 }
     Quit
+}
+
+struct PreloadedTrack {
+    track_id: str
+    stream: ytmusic.HlsStream
+    first_seg: Vec<u8>
 }
 
 fn detect_locale() -> ytmusic.Locale needs { std.sys.Env } {
@@ -56,8 +62,27 @@ fn search_worker(
     jobs: std.sync.Channel<SearchJob>,
     events: std.sync.Channel<Msg>,
 ) needs { http.Client } {
+    let carried: Option<SearchJob> = .None
     loop {
-        let job = jobs.recv() catch { _ => break }
+        let job = if std.mem.take(mut carried) is .Some(cj) {
+            move cj
+        } else {
+            jobs.recv() catch { _ => break }
+        }
+        if job is .Songs { seq: _, query: _ } {
+            while jobs.try_recv() is .Ok(newer) {
+                match move newer {
+                    SearchJob.Quit => return
+                    SearchJob.Songs { seq: ns, query: nq } => {
+                        job = SearchJob.Songs { seq: ns, query: move nq }
+                    }
+                    other => {
+                        carried = .Some(move other)
+                        break
+                    }
+                }
+            }
+        }
         match move job {
             SearchJob.Quit => break
             SearchJob.Songs { seq, query } => {
@@ -75,7 +100,7 @@ fn search_worker(
                         let _ = events.try_send(Msg.SearchSongsDone { seq, tracks: move out, artist: move matched_art })
                     }
                     .Err(e) => {
-                        let _ = events.try_send(Msg.SearchFailed { detail: e.describe() })
+                        let _ = events.try_send(Msg.SearchFailed { seq, detail: e.describe() })
                     }
                 }
             }
@@ -222,8 +247,47 @@ fn lyrics_worker(
     }
 }
 
+fn preload_worker(
+    locale: ytmusic.Locale,
+    reqs: std.sync.Channel<SavedTrack>,
+    ready: std.sync.Channel<PreloadedTrack>,
+) needs { http.Client } {
+    loop {
+        let first = reqs.recv() catch { _ => break }
+        if first.id.is_empty() {
+            break
+        }
+        let target = move first
+        while reqs.try_recv() is .Ok(newer) {
+            if newer.id.is_empty() {
+                return
+            }
+            target = move newer
+        }
+        let st_res = try {
+            ytmusic.resolve_hls_for_track(target.id, target.title, target.artist, target.duration_sec, locale)?
+        }
+        let .Ok(stream) = move st_res else { continue }
+        if stream.segments.is_empty() {
+            continue
+        }
+        let seg0_res = try { ytmusic.fetch_url(stream.segments[0].url, stream.user_agent)? }
+        let seg0: Vec<u8> = match move seg0_res {
+            .Ok(b) => move b
+            .Err(_) => []
+        }
+        let _ = ready.try_send(PreloadedTrack {
+            track_id: target.id.clone()
+            stream: move stream
+            first_seg: move seg0
+        })
+    }
+}
+
 fn player_worker(
+    locale: ytmusic.Locale,
     cmds: std.sync.Channel<PlayerCmd>,
+    preload_ready: std.sync.Channel<PreloadedTrack>,
     events: std.sync.Channel<Msg>,
 ) needs { http.Client, sound.AudioSys, std.sys.Clock } {
     let speaker_opt: Option<sound.Speaker> = match (try { sound.Speaker.open()? }) {
@@ -243,8 +307,12 @@ fn player_worker(
     let cur_vol: f32 = 0.85
     let cur_eq_enabled = true
     let cur_eq_bands: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let cached_preload: Option<PreloadedTrack> = .None
 
     loop {
+        while preload_ready.try_recv() is .Ok(pl) {
+            cached_preload = .Some(move pl)
+        }
         let cmd = cmds.recv() catch { _ => break }
         match move cmd {
             PlayerCmd.Quit => break
@@ -268,15 +336,33 @@ fn player_worker(
                 }
             }
             PlayerCmd.Seek { target_ms: _ } => {}
-            PlayerCmd.Play { track } => {
+            PlayerCmd.Play { track, start_ms } => {
+                while preload_ready.try_recv() is .Ok(pl) {
+                    cached_preload = .Some(move pl)
+                }
                 paused = false
                 let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: "Conectando..." })
-                let stream_res = try { ytmusic.resolve_hls(track.id)? }
-                let stream = match move stream_res {
-                    .Ok(st) => move st
-                    .Err(e) => {
-                        let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: ${e.describe()}" })
-                        continue
+                let preloaded_seg0: Vec<u8> = []
+                let stream_opt: Option<ytmusic.HlsStream> = .None
+                if std.mem.take(mut cached_preload) is .Some(cp) {
+                    if cp.track_id == track.id {
+                        stream_opt = .Some(move cp.stream)
+                        preloaded_seg0 = move cp.first_seg
+                    }
+                }
+                let stream = match move stream_opt {
+                    .Some(st) => move st
+                    .None => {
+                        let stream_res = try {
+                            ytmusic.resolve_hls_for_track(track.id, track.title, track.artist, track.duration_sec, locale)?
+                        }
+                        match move stream_res {
+                            .Ok(st) => move st
+                            .Err(e) => {
+                                let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: ${e.user_message()}" })
+                                continue
+                            }
+                        }
                     }
                 }
 
@@ -287,7 +373,7 @@ fn player_worker(
                     let dec = match move dec_res {
                         .Ok(d) => move d
                         .Err(_) => {
-                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error decodificador AAC" })
+                            let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: decodificador AAC no disponible" })
                             continue
                         }
                     }
@@ -299,18 +385,31 @@ fn player_worker(
                     sp.resume()
                     let bitrate_label = if stream.bitrate >= 1000 { "AAC ${stream.bitrate / 1000} kbps" } else { "AAC" }
                     let _ = events.try_send(Msg.PlayerUpdate { playing: true, status: bitrate_label.clone() })
-                    let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: 0, duration_ms: total_ms })
 
                     let pcm: Vec<f32> = Vec.filled(2048 * 2, 0.0)
                     let seg_idx: u64 = 0
                     let skip_samples: u64 = 0
                     let base_ms: u64 = 0
+                    if start_ms > 0 && total_ms > 0 {
+                        let max_seek = if total_ms > 1500 { total_ms - 1500 } else { total_ms }
+                        let clamped = if start_ms > max_seek { max_seek } else { start_ms }
+                        if ytmusic.lookup_hls_segment(stream.segments, clamped) is .Some((ns, sk)) {
+                            seg_idx = ns
+                            skip_samples = (sk * sound.SAMPLE_RATE) / 1000 * 2
+                            base_ms = clamped
+                            preloaded_seg0 = []
+                        }
+                    }
+                    let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: base_ms, duration_ms: total_ms })
                     let last_report_ms: u64 = 0
                     let aborted = false
                     let reached_eof = false
                     let retried_seg = false
 
                     loop {
+                        while preload_ready.try_recv() is .Ok(pl) {
+                            cached_preload = .Some(move pl)
+                        }
                         while cmds.try_recv() is .Ok(top_cmd) {
                             match move top_cmd {
                                 PlayerCmd.Quit => {
@@ -347,8 +446,8 @@ fn player_worker(
                                         }
                                     }
                                 }
-                                PlayerCmd.Play { track: next_t } => {
-                                    let _ = cmds.try_send(PlayerCmd.Play { track: move next_t })
+                                PlayerCmd.Play { track: next_t, start_ms: next_s } => {
+                                    let _ = cmds.try_send(PlayerCmd.Play { track: move next_t, start_ms: next_s })
                                     aborted = true
                                     break
                                 }
@@ -367,27 +466,31 @@ fn player_worker(
                             continue
                         }
 
-                        let seg = stream.segments[seg_idx].clone()
-                        let seg_res = try { ytmusic.fetch_url(seg.url, stream.user_agent)? }
-                        let seg_bytes = match move seg_res {
-                            .Ok(b) => {
-                                retried_seg = false
-                                move b
-                            }
-                            .Err(_) => {
-                                if !retried_seg {
-                                    retried_seg = true
-                                    let _ = events.try_send(Msg.PlayerUpdate { playing: !paused, status: "Reconectando..." })
-                                    if (try { ytmusic.resolve_hls(track.id)? }) is .Ok(new_st) {
-                                        let new_label = if new_st.bitrate >= 1000 { "AAC ${new_st.bitrate / 1000} kbps" } else { "AAC" }
-                                        bitrate_label = new_label.clone()
-                                        stream = move new_st
-                                        let _ = events.try_send(Msg.PlayerUpdate { playing: !paused, status: new_label })
-                                        continue
-                                    }
+                        let seg_bytes: Vec<u8> = if seg_idx == 0 && !preloaded_seg0.is_empty() {
+                            std.mem.take(mut preloaded_seg0)
+                        } else {
+                            let seg = stream.segments[seg_idx].clone()
+                            let seg_res = try { ytmusic.fetch_url(seg.url, stream.user_agent)? }
+                            match move seg_res {
+                                .Ok(b) => {
+                                    retried_seg = false
+                                    move b
                                 }
-                                let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error de red al cargar audio" })
-                                break
+                                .Err(_) => {
+                                    if !retried_seg {
+                                        retried_seg = true
+                                        let _ = events.try_send(Msg.PlayerUpdate { playing: !paused, status: "Reconectando..." })
+                                        if (try { ytmusic.resolve_hls_for_track(track.id, track.title, track.artist, track.duration_sec, locale)? }) is .Ok(new_st) {
+                                            let new_label = if new_st.bitrate >= 1000 { "AAC ${new_st.bitrate / 1000} kbps" } else { "AAC" }
+                                            bitrate_label = new_label.clone()
+                                            stream = move new_st
+                                            let _ = events.try_send(Msg.PlayerUpdate { playing: !paused, status: new_label })
+                                            continue
+                                        }
+                                    }
+                                    let _ = events.try_send(Msg.PlayerUpdate { playing: false, status: "Error: fallo de red al cargar el audio" })
+                                    break
+                                }
                             }
                         }
 
@@ -456,8 +559,8 @@ fn player_worker(
                                                 }
                                             }
                                         }
-                                        PlayerCmd.Play { track: next_t } => {
-                                            let _ = cmds.try_send(PlayerCmd.Play { track: move next_t })
+                                        PlayerCmd.Play { track: next_t, start_ms: next_s } => {
+                                            let _ = cmds.try_send(PlayerCmd.Play { track: move next_t, start_ms: next_s })
                                             aborted = true
                                             break
                                         }
@@ -514,10 +617,10 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
             }
         }
         Page.ArtistDetail { artist } => {
-            covers.queue_missing(artist.thumb_url, req_ch)
             if s.artist_profile is .Some(p) {
                 covers.queue_missing(p.thumb_url, req_ch)
             }
+            covers.queue_missing(artist.thumb_url, req_ch)
             for i in 0..s.artist_albums.len() {
                 covers.queue_missing(s.artist_albums[i].album.thumb_url, req_ch)
             }
@@ -536,6 +639,11 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
         Page.Liked => {
             for i in 0..s.library.liked.len() {
                 covers.queue_missing(s.library.liked[i].thumb_url, req_ch)
+            }
+        }
+        Page.Recent => {
+            for i in 0..s.library.recent.len() {
+                covers.queue_missing(s.library.recent[i].thumb_url, req_ch)
             }
         }
         Page.Playlists => {
@@ -593,6 +701,7 @@ pub fn main() -> u8 {
         http.Client.Host
         sound.AudioSys
         WinCtrl
+        MediaCtrl
         ui.WindowHost
     } {
         let search_ch: std.sync.Channel<SearchJob> = std.sync.Channel.unbounded()
@@ -601,6 +710,10 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(move artist_ch)
         let lyrics_ch: std.sync.Channel<LyricsJob> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move lyrics_ch)
+        let preload_req_ch: std.sync.Channel<SavedTrack> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move preload_req_ch)
+        let preload_ready_ch: std.sync.Channel<PreloadedTrack> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move preload_ready_ch)
         let player_ch: std.sync.Channel<PlayerCmd> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move player_ch)
         let ui_events: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
@@ -613,24 +726,52 @@ pub fn main() -> u8 {
         let locale = detect_locale()
         let locale_label = "${locale.hl}/${locale.gl}"
         let init_lib = load_library()
+        let init_sess = init_lib.session.clone()
+        let restored_np: Option<SavedTrack> = if !init_sess.current_track.is_empty() {
+            .Some(init_sess.current_track[0].clone())
+        } else {
+            .None
+        }
+        let has_restored = restored_np.is_some()
+        let init_vol = std.f32.clamp(init_sess.volume, 0.0, 1.0)
         let state = State {
             library: move init_lib
             locale_label: locale_label
             native_win_controls: WinCtrl.has_native() != 0
+            now_playing: move restored_np
+            restored_track_unloaded: has_restored
+            elapsed_ms: init_sess.elapsed_ms
+            duration_ms: init_sess.duration_ms
+            queue: init_sess.queue.clone()
+            queue_index: init_sess.queue_index
+            volume: if init_sess.muted { 0.0 } else { init_vol }
+            prev_volume: if init_vol > 0.01 { init_vol } else { 0.85 }
+            muted: init_sess.muted
+            shuffle: init_sess.shuffle
+            repeat: init_sess.repeat
+            player_status: if has_restored { "Pausado" } else { "Listo" }
         }
+        let covers_dir = cover_cache_dir()
         let covers = Covers.new()
         let pending_logo: Option<image.Image> = load_logo_image()
         let logo_id = ui.ImageId.none()
+        let last_preloaded_id = ""
+        let last_media_key = ""
+
+        let _ = MediaCtrl.init()
+        defer MediaCtrl.shutdown()
 
         scope {
             let t_search = fork { search_worker(locale, search_ch, ui_events) }
             let t_artist = fork { artist_worker(locale, artist_ch, ui_events) }
             let t_lyrics = fork { lyrics_worker(lyrics_ch, ui_events) }
-            let t_player = fork { player_worker(player_ch, ui_events) }
-            let t_covers = fork { cover_worker(cover_reqs, cover_ready) }
+            let t_preload = fork { preload_worker(locale, preload_req_ch, preload_ready_ch) }
+            let t_player = fork { player_worker(locale, player_ch, preload_ready_ch, ui_events) }
+            let t_covers = fork { cover_worker(covers_dir, cover_reqs, cover_ready) }
 
-            // Immediately load localized popular albums for Explorar and apply saved EQ
+            // Immediately load localized popular albums for Explorar and apply saved EQ / volume
             let _ = search_ch.try_send(SearchJob.Explore)
+            let _ = player_ch.try_send(PlayerCmd.SetVolume { vol: state.volume })
             let _ = player_ch.try_send(PlayerCmd.SetEq {
                 enabled: state.library.eq.enabled
                 bands: state.library.eq.normalized_bands()
@@ -652,6 +793,39 @@ pub fn main() -> u8 {
                         } else {
                             pending_logo = .Some(move img)
                         }
+                    }
+                }
+
+                loop {
+                    let media_arg: i64 = 0
+                    let media_cmd = MediaCtrl.poll(mut media_arg)
+                    if media_cmd == 0 {
+                        break
+                    } else if media_cmd == 1 {
+                        if !state.playing {
+                            on(mut state, Msg.TogglePlay, mut ui.Cmds.new<Msg>())
+                            runner.invalidate(ui.app.MAIN)
+                        }
+                    } else if media_cmd == 2 || media_cmd == 6 {
+                        if state.playing {
+                            on(mut state, Msg.TogglePlay, mut ui.Cmds.new<Msg>())
+                            runner.invalidate(ui.app.MAIN)
+                        }
+                    } else if media_cmd == 3 {
+                        on(mut state, Msg.TogglePlay, mut ui.Cmds.new<Msg>())
+                        runner.invalidate(ui.app.MAIN)
+                    } else if media_cmd == 4 {
+                        on(mut state, Msg.NextTrack, mut ui.Cmds.new<Msg>())
+                        runner.invalidate(ui.app.MAIN)
+                    } else if media_cmd == 5 {
+                        on(mut state, Msg.PrevTrack, mut ui.Cmds.new<Msg>())
+                        runner.invalidate(ui.app.MAIN)
+                    } else if media_cmd == 7 {
+                        on(mut state, Msg.SeekRelative { delta_sec: media_arg / 1000 }, mut ui.Cmds.new<Msg>())
+                        runner.invalidate(ui.app.MAIN)
+                    } else if media_cmd == 8 && media_arg >= 0 {
+                        on(mut state, Msg.SeekMs { target_ms: media_arg.to_u64() }, mut ui.Cmds.new<Msg>())
+                        runner.invalidate(ui.app.MAIN)
                     }
                 }
 
@@ -691,10 +865,42 @@ pub fn main() -> u8 {
                     let _ = artist_ch.try_send(ArtistJob.LookupName { name: move name })
                 }
                 if std.mem.take(mut state.pending_play) is .Some(track) {
+                    let start_ms = state.pending_play_start_ms
+                    state.pending_play_start_ms = 0
                     if covers.get_color(track.thumb_url) is .Some(col) {
                         state.accent = col
                     }
-                    let _ = player_ch.try_send(PlayerCmd.Play { track: move track })
+                    let _ = player_ch.try_send(PlayerCmd.Play { track: move track, start_ms: start_ms })
+                }
+                if state.playing && state.queue.len() > 1 && !state.shuffle {
+                    let next_i = (state.queue_index + 1) % state.queue.len()
+                    let next_t = state.queue[next_i]
+                    if !next_t.id.is_empty() && next_t.id != last_preloaded_id {
+                        last_preloaded_id = next_t.id.clone()
+                        let _ = preload_req_ch.try_send(next_t.clone())
+                    }
+                }
+                let media_key = if state.now_playing is .Some(np) {
+                    "${np.id}|${if state.playing { "1" } else { "0" }}|${state.duration_ms}"
+                } else {
+                    "idle|0|0"
+                }
+                if media_key != last_media_key {
+                    last_media_key = media_key
+                    if state.now_playing is .Some(np) {
+                        MediaCtrl.update(
+                            std.bytes.of_str(np.title),
+                            std.bytes.of_str(np.artist),
+                            std.bytes.of_str(np.album),
+                            std.bytes.of_str(np.thumb_url),
+                            state.duration_ms,
+                            state.elapsed_ms,
+                            if state.playing { 1u32 } else { 0u32 },
+                        )
+                    } else {
+                        let empty_b: Vec<u8> = []
+                        MediaCtrl.update(empty_b, empty_b, empty_b, empty_b, 0, 0, 0u32)
+                    }
                 }
                 if std.mem.take(mut state.pending_lyrics) is .Some(track) {
                     let _ = lyrics_ch.try_send(LyricsJob.Fetch { track: move track })
@@ -731,6 +937,7 @@ pub fn main() -> u8 {
                 }
                 if state.library_dirty {
                     state.library_dirty = false
+                    sync_session_to_library(mut state)
                     save_library(state.library)
                 }
 
@@ -747,14 +954,19 @@ pub fn main() -> u8 {
                 if !alive { break }
             }
 
+            sync_session_to_library(mut state)
+            save_library(state.library)
+
             let _ = search_ch.try_send(SearchJob.Quit)
             let _ = artist_ch.try_send(ArtistJob.Quit)
             let _ = lyrics_ch.try_send(LyricsJob.Quit)
+            let _ = preload_req_ch.try_send(SavedTrack { id: "", title: "", artist: "", album: "", duration_sec: 0, thumb_url: "" })
             let _ = player_ch.try_send(PlayerCmd.Quit)
             let _ = cover_reqs.try_send("")
             let _ = t_search.join()
             let _ = t_artist.join()
             let _ = t_lyrics.join()
+            let _ = t_preload.join()
             let _ = t_player.join()
             let _ = t_covers.join()
         }

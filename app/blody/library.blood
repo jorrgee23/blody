@@ -33,11 +33,25 @@ pub fn EqSettings.normalized_bands(eq: EqSettings) -> Vec<f32> {
 }
 
 @derive(std.Json)
+pub struct PlaybackSession {
+    pub current_track: Vec<SavedTrack> = []
+    pub elapsed_ms: u64 = 0
+    pub duration_ms: u64 = 0
+    pub queue: Vec<SavedTrack> = []
+    pub queue_index: u64 = 0
+    pub volume: f32 = 0.85
+    pub muted: bool = false
+    pub shuffle: bool = false
+    pub repeat: bool = false
+}
+
+@derive(std.Json)
 pub struct Library {
     pub liked: Vec<SavedTrack> = []
     pub recent: Vec<SavedTrack> = []
     pub playlists: Vec<Playlist> = []
     pub eq: EqSettings = EqSettings {}
+    pub session: PlaybackSession = PlaybackSession {}
 }
 
 pub fn SavedTrack.from_yt(t: ytmusic.Track) -> SavedTrack {
@@ -51,9 +65,69 @@ pub fn SavedTrack.from_yt(t: ytmusic.Track) -> SavedTrack {
     }
 }
 
+/// Identifies two SavedTrack entries as the same song even if YouTube Music returned
+/// distinct video IDs (e.g. OMV music-video ID from album browse vs ATV audio ID from search).
+pub fn SavedTrack.same_song(a: SavedTrack, b: SavedTrack) -> bool {
+    if a.id == b.id && !a.id.is_empty() {
+        return true
+    }
+    let ta = std.text.ascii_lower_str(a.title.trim())
+    let tb = std.text.ascii_lower_str(b.title.trim())
+    let aa = std.text.ascii_lower_str(a.artist.trim())
+    let ab = std.text.ascii_lower_str(b.artist.trim())
+    !ta.is_empty() && !aa.is_empty() && ta == tb && aa == ab
+}
+
+fn dedupe_track_vec(tracks: [SavedTrack]) -> (Vec<SavedTrack>, bool) {
+    let out: Vec<SavedTrack> = []
+    let changed = false
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        let dup = false
+        for j in 0..out.len() {
+            if SavedTrack.same_song(out[j], t) {
+                dup = true
+                break
+            }
+        }
+        if dup {
+            changed = true
+        } else {
+            out.push(t.clone())
+        }
+    }
+    (out, changed)
+}
+
+pub fn Library.dedupe(mut lib: Library) -> bool {
+    let (lk, c1) = dedupe_track_vec(lib.liked)
+    lib.liked = move lk
+    let (rc, c2) = dedupe_track_vec(lib.recent)
+    lib.recent = move rc
+    let changed = c1 || c2
+    for i in 0..lib.playlists.len() {
+        let pl = lib.playlists[i].clone()
+        let (tr, cp) = dedupe_track_vec(pl.tracks)
+        if cp {
+            changed = true
+            lib.playlists[i] = Playlist { name: pl.name, tracks: move tr }
+        }
+    }
+    changed
+}
+
 pub fn Library.is_liked(lib: Library, id: str) -> bool {
     for i in 0..lib.liked.len() {
         if lib.liked[i].id == id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Library.is_liked_track(lib: Library, track: SavedTrack) -> bool {
+    for i in 0..lib.liked.len() {
+        if SavedTrack.same_song(lib.liked[i], track) {
             return true
         }
     }
@@ -64,7 +138,7 @@ pub fn Library.toggle_like(mut lib: Library, track: SavedTrack) -> bool {
     let next: Vec<SavedTrack> = []
     let removed = false
     for i in 0..lib.liked.len() {
-        if lib.liked[i].id == track.id {
+        if SavedTrack.same_song(lib.liked[i], track) {
             removed = true
         } else {
             next.push(lib.liked[i].clone())
@@ -86,7 +160,7 @@ pub fn Library.toggle_like(mut lib: Library, track: SavedTrack) -> bool {
 pub fn Library.record_recent(mut lib: Library, track: SavedTrack) {
     let next: Vec<SavedTrack> = [track.clone()]
     for i in 0..lib.recent.len() {
-        if lib.recent[i].id != track.id && next.len() < 30 {
+        if !SavedTrack.same_song(lib.recent[i], track) && next.len() < 40 {
             next.push(lib.recent[i].clone())
         }
     }
@@ -106,7 +180,7 @@ pub fn Library.add_to_playlist(mut lib: Library, pl_index: u64, track: SavedTrac
     }
     let pl = lib.playlists[pl_index].clone()
     for i in 0..pl.tracks.len() {
-        if pl.tracks[i].id == track.id {
+        if SavedTrack.same_song(pl.tracks[i], track) {
             return false
         }
     }
@@ -137,7 +211,11 @@ pub fn library_path() -> str needs { std.sys.Env } {
 pub fn load_library() -> Library needs { std.sys.Env, std.sys.Fs } {
     let path = library_path()
     let text = std.sys.Fs.read_text(path) catch { _ => return Library {} }
-    std.json.decode<Library>(text) catch { _ => Library {} }
+    let lib = std.json.decode<Library>(text) catch { _ => return Library {} }
+    if lib.dedupe() {
+        save_library(lib)
+    }
+    lib
 }
 
 pub fn save_library(lib: Library) needs { std.sys.Env, std.sys.Fs } {

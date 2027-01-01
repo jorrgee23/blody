@@ -240,3 +240,14 @@ pub fn icon_settings(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) 
         }
     }
 }
+
+/// Crisp centered Queue icon (three horizontal list lines + small play indicator).
+pub fn icon_queue(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        c.tri_solid(pt(s * 0.14, s * 0.20), pt(s * 0.36, s * 0.32), pt(s * 0.14, s * 0.44), color, 0u32)
+        fill_rect_tri(mut c, s * 0.44, s * 0.27, s * 0.86, s * 0.37, color)
+        fill_rect_tri(mut c, s * 0.14, s * 0.51, s * 0.86, s * 0.61, color)
+        fill_rect_tri(mut c, s * 0.14, s * 0.75, s * 0.70, s * 0.85, color)
+    }
+}

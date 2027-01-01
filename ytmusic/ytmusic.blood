@@ -16,6 +16,21 @@ pub fn Error.describe(e: Error) -> str {
     }
 }
 
+pub fn Error.user_message(e: Error) -> str {
+    match e {
+        Error.Http { detail: _ } => "Sin conexión o error de red con YouTube Music."
+        Error.Json { detail: _ } => "Respuesta inválida de YouTube Music."
+        Error.Unplayable { status, reason } => {
+            if !reason.is_empty() {
+                "No reproducible ($status): $reason"
+            } else {
+                "Pista bloqueada o restringida ($status)."
+            }
+        }
+        Error.NoAudioStream => "No se encontró flujo de audio reproducible en ningún cliente."
+    }
+}
+
 pub struct Locale {
     pub hl: str = "en"
     pub gl: str = "US"
@@ -539,20 +554,7 @@ pub fn lookup_hls_segment(segments: [HlsSegment], target_ms: u64) -> Option<(u64
     .Some((0, 0))
 }
 
-/// Resolves a fully seekable YouTube Music HLS AAC-LC audio-only stream via VISIONOS 1.02.
-/// Every segment returns HTTP 200 across 0%..100% with no PO-token or 1 MB cap.
-pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Error } {
-    let visitor = fetch_visitor_data()
-    let raw = post_json(
-        "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
-        make_vision_player_body(video_id, visitor),
-        UA_VISION,
-        "101",
-        "1.02",
-        false,
-        visitor,
-        "en-US,en;q=0.9",
-    )?
+fn resolve_hls_from_player_json(raw: [u8], ua: str) -> HlsStream needs { http.Client } fails { Error } {
     let root = std.json.Cursor.new(raw)
     if jfield(root, "playabilityStatus") is .Some(ps) {
         let status = jstr(ps, "status")
@@ -572,14 +574,14 @@ pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Err
     if hls_url.is_empty() {
         fail Error.NoAudioStream
     }
-    let master_bytes = fetch_url(hls_url, UA_VISION)?
+    let master_bytes = fetch_url(hls_url, ua)?
     let master_txt = std.text.from_utf8_slice(master_bytes) catch {
         _ => fail Error.Json { detail: "invalid HLS master UTF-8" }
     }
     let .Some((audio_url, bitrate)) = parse_hls_master_audio_choice(master_txt) else {
         fail Error.NoAudioStream
     }
-    let media_bytes = fetch_url(audio_url, UA_VISION)?
+    let media_bytes = fetch_url(audio_url, ua)?
     let media_txt = std.text.from_utf8_slice(media_bytes) catch {
         _ => fail Error.Json { detail: "invalid HLS media UTF-8" }
     }
@@ -593,8 +595,145 @@ pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Err
     HlsStream {
         segments: move segments
         total_ms: total_ms
-        user_agent: UA_VISION.clone()
+        user_agent: ua.clone()
         bitrate: bitrate
+    }
+}
+
+fn resolve_hls_with_client(video_id: str, client_idx: u64, visitor: str) -> HlsStream needs { http.Client } fails { Error } {
+    let url = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+    if client_idx == 0 {
+        let raw = post_json(
+            url,
+            make_vision_player_body(video_id, visitor),
+            UA_VISION,
+            "101",
+            "1.02",
+            false,
+            visitor,
+            "en-US,en;q=0.9",
+        )?
+        resolve_hls_from_player_json(raw, UA_VISION)?
+    } else if client_idx == 1 {
+        let raw = post_json(
+            url,
+            make_ios_player_body(video_id, visitor),
+            UA_IOS,
+            "5",
+            "20.10.4",
+            false,
+            visitor,
+            "en-US,en;q=0.9",
+        )?
+        resolve_hls_from_player_json(raw, UA_IOS)?
+    } else {
+        let raw = post_json(
+            url,
+            make_vr_player_body(video_id, "1.65.10", UA_VR_165, visitor),
+            UA_VR_165,
+            "28",
+            "1.65.10",
+            false,
+            visitor,
+            "en-US,en;q=0.9",
+        )?
+        resolve_hls_from_player_json(raw, UA_VR_165)?
+    }
+}
+
+/// Resolves a fully seekable YouTube Music HLS AAC-LC audio-only stream across multiple
+/// InnerTube clients (VISIONOS -> IOS -> ANDROID_VR) so blocked tracks recover gracefully.
+pub fn resolve_hls(video_id: str) -> HlsStream needs { http.Client } fails { Error } {
+    let visitor = fetch_visitor_data()
+    let last_err: Error = Error.NoAudioStream
+    for i in 0..3u64 {
+        match (try { resolve_hls_with_client(video_id, i, visitor)? }) {
+            .Ok(stream) => return stream
+            .Err(e) => last_err = move e
+        }
+    }
+    fail last_err
+}
+
+fn find_matching_studio_id(video_id: str, title: str, artist: str, expected_sec: u64, require_dur_match: bool, locale: Locale) -> Option<str> needs { http.Client } {
+    let q = "$title $artist".trim()
+    if q.is_empty() {
+        return .None
+    }
+    let res = try { search_songs(q, locale)? }
+    let .Ok(cands) = move res else { return .None }
+    let t_low = std.text.ascii_lower_str(title.trim())
+    let a_low = std.text.ascii_lower_str(artist.trim())
+    for i in 0..cands.len() {
+        let c = cands[i]
+        if c.id.is_empty() || c.id == video_id {
+            continue
+        }
+        let ct = std.text.ascii_lower_str(c.title.trim())
+        let ca = std.text.ascii_lower_str(c.artist.trim())
+        let same_t = ct == t_low
+        let same_a = a_low.is_empty() || ca.contains(a_low) || a_low.contains(ca)
+        if !same_t || !same_a {
+            continue
+        }
+        if require_dur_match && expected_sec > 0 {
+            let diff = if c.duration_sec >= expected_sec {
+                c.duration_sec - expected_sec
+            } else {
+                expected_sec - c.duration_sec
+            }
+            if diff <= 2 {
+                return .Some(c.id.clone())
+            }
+        } else {
+            return .Some(c.id.clone())
+        }
+    }
+    .None
+}
+
+/// Resolves an HLS stream for a track, switching from mismatched music-video IDs (e.g. OMV
+/// 4:26 vs studio 4:33) to the matching studio track when found, and falling back across
+/// clients + alternate matching track IDs if the primary ID is unplayable.
+pub fn resolve_hls_for_track(video_id: str, title: str, artist: str, expected_sec: u64, locale: Locale) -> HlsStream needs { http.Client } fails { Error } {
+    let first = try { resolve_hls(video_id)? }
+    match move first {
+        .Ok(stream) => {
+            if expected_sec > 0 && !title.trim().is_empty() {
+                let actual_sec = stream.total_ms / 1000
+                let diff = if actual_sec >= expected_sec {
+                    actual_sec - expected_sec
+                } else {
+                    expected_sec - actual_sec
+                }
+                if diff >= 4 {
+                    if find_matching_studio_id(video_id, title, artist, expected_sec, true, locale) is .Some(alt_id) {
+                        if (try { resolve_hls(alt_id)? }) is .Ok(alt_stream) {
+                            let alt_sec = alt_stream.total_ms / 1000
+                            let alt_diff = if alt_sec >= expected_sec {
+                                alt_sec - expected_sec
+                            } else {
+                                expected_sec - alt_sec
+                            }
+                            if alt_diff < diff {
+                                return alt_stream
+                            }
+                        }
+                    }
+                }
+            }
+            return stream
+        }
+        .Err(e) => {
+            if !title.trim().is_empty() {
+                if find_matching_studio_id(video_id, title, artist, expected_sec, false, locale) is .Some(alt_id) {
+                    if (try { resolve_hls(alt_id)? }) is .Ok(alt_stream) {
+                        return alt_stream
+                    }
+                }
+            }
+            fail e
+        }
     }
 }
 
