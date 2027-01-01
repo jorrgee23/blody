@@ -21,6 +21,18 @@ Built natively in [Blood](https://blood-lang.org/) and powered by YouTube Music 
 
 Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and [Mochy Music](https://github.com/realidkroo/Mochy-Music) / [InnerTubeX](https://github.com/MetrolistGroup/innertubex), Blody brings a **native GPU-accelerated, ~7.4 MB** desktop music player to **Linux** and **Windows** with zero external runtime tools required (`ffmpeg` and `yt-dlp` are not needed).
 
+## Download (v0.1.0)
+
+Grab the latest portable build from **[GitHub Releases](https://github.com/jorrgee23/blody/releases/latest)**:
+
+- **Linux (`x86_64` AppImage):**
+  ```sh
+  chmod +x blody-0.1.0-linux-x86_64.AppImage
+  ./blody-0.1.0-linux-x86_64.AppImage
+  ```
+- **Windows (`x86_64` Portable `.zip`):** unzip `blody-0.1.0-windows-x86_64.zip` and run `blody.exe`.
+- Verify downloads with the matching `.sha256` file or `SHA256SUMS.txt`.
+
 ## Features
 
 - **Minimalist Straight-Edge Design** — Obsidian `#050505` / `#0D0D10` & Slate `#17171C` surfaces, warm bone `#D8D2C8` typography, crimson `#8A1C24` resting accent, and sharp `0px` geometry throughout.

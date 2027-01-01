@@ -1,0 +1,254 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (for manual test builds)"
+        required: false
+        default: "0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux AppImage (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION:-0.1.0}"
+          fi
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          echo "Building Blody Linux AppImage v${VERSION}"
+
+      - name: Install Linux UI, audio & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld pkg-config \
+            libwayland-dev libxcb1-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig1-dev \
+            libvulkan-dev libasound2-dev \
+            desktop-file-utils file python3-pil
+
+      - name: Install wgpu-native v29.0.1.1
+        run: |
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip" -o /tmp/wgpu.zip
+          unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+          sudo cp -r /tmp/wgpu/include/webgpu /usr/local/include/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood toolchain
+        run: blood --version
+
+      - name: Check, test & build release binary
+        run: |
+          blood check
+          blood test
+          ./scripts/build-linux.sh
+
+      - name: Assemble AppDir
+        run: |
+          rm -rf AppDir dist
+          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps dist
+
+          install -m 755 out/blody AppDir/usr/bin/blody
+
+          if ldd out/blody | grep -q 'libwgpu_native\.so'; then
+            cp -L /usr/local/lib/libwgpu_native.so AppDir/usr/lib/libwgpu_native.so
+          fi
+
+          cp packaging/linux/blody.desktop AppDir/blody.desktop
+          cp packaging/linux/blody.desktop AppDir/usr/share/applications/blody.desktop
+
+          if python3 -c "import PIL.Image" >/dev/null 2>&1; then
+            python3 - <<'PY'
+          from PIL import Image
+          img = Image.open("assets/logo.png").convert("RGBA")
+          img = img.resize((256, 256), Image.Resampling.LANCZOS)
+          img.save("AppDir/blody.png", "PNG")
+          PY
+          else
+            cp assets/logo.png AppDir/blody.png
+          fi
+          cp AppDir/blody.png AppDir/.DirIcon
+          cp AppDir/blody.png AppDir/usr/share/icons/hicolor/256x256/apps/blody.png
+
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          set -eu
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export APPDIR="$HERE"
+          export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export PATH="$HERE/usr/bin:$PATH"
+          exec "$HERE/usr/bin/blody" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+      - name: Build AppImage & SHA256
+        run: |
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          ASSET="blody-${VERSION}-linux-x86_64.AppImage"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 /tmp/appimagetool AppDir "dist/${ASSET}"
+          cd dist
+          sha256sum "${ASSET}" > "${ASSET}.sha256"
+          ls -lh
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blody-linux
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows Portable ZIP (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          } else {
+            $version = "${{ inputs.version }}"
+            if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.0" }
+          }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Building Blody Windows ZIP v$version"
+
+      - name: Install Blood 0.0.28
+        shell: pwsh
+        run: |
+          $url = "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1"
+          Invoke-WebRequest -Uri $url -OutFile install.ps1
+          pwsh -File install.ps1 -Version 0.0.28
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Blood toolchain
+        shell: pwsh
+        run: blood --version
+
+      - name: Check, test & build release binary
+        shell: pwsh
+        run: |
+          blood check
+          blood test
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          blood build --release blody.main -o out\blody.exe
+
+      - name: Package portable ZIP & SHA256
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force dist-win, dist -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path dist-win, dist | Out-Null
+
+          Copy-Item out\blody.exe dist-win\blody.exe
+
+          # Bundle wgpu_native.dll only if dynamically linked / present alongside the build
+          $dllCandidates = @(
+            "out\wgpu_native.dll",
+            "$env:LOCALAPPDATA\Programs\Blood\lib\wgpu_native.dll",
+            "$env:LOCALAPPDATA\Programs\Blood\bin\wgpu_native.dll"
+          )
+          foreach ($dll in $dllCandidates) {
+            if (Test-Path $dll) {
+              Copy-Item $dll dist-win\wgpu_native.dll
+              break
+            }
+          }
+
+          Copy-Item README.md dist-win\README.md
+          if (Test-Path LICENSE) {
+            Copy-Item LICENSE dist-win\LICENSE
+          }
+
+          $asset = "blody-$env:VERSION-windows-x86_64.zip"
+          $zipPath = "dist\$asset"
+          Compress-Archive -Path dist-win\* -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path dist) "$asset.sha256"),
+            "$hash  $asset`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+          Get-ChildItem dist
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blody-windows
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          cd release-assets
+          cat *.sha256 > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Blody ${{ github.ref_name }}"
+          files: release-assets/*
+          body: |
+            ## Blody ${{ github.ref_name }}
+
+            Ultra-lightweight native YouTube Music player built in [Blood](https://blood-lang.org/) 0.0.28.
+
+            - **No subscription, no login, no Electron, no `ffmpeg` / `yt-dlp`.**
+            - **~7.4 MB** native binary, **~50 MB RAM**, **~0.2% CPU** during playback.
+            - GPU-accelerated UI (`Vulkan` on Linux, `Direct3D 12` on Windows), live search, artist profiles, global top albums, playlists with 2×2 mosaics, fullscreen player with synced LRCLIB lyrics, Blody Mini, and dynamic cover-color gradients.
+
+            ### Quick Start
+
+            **Linux (`x86_64` AppImage)**
+            ```sh
+            chmod +x blody-*-linux-x86_64.AppImage
+            ./blody-*-linux-x86_64.AppImage
+            ```
+
+            **Windows (`x86_64` Portable `.zip`)**
+            1. Extract `blody-*-windows-x86_64.zip`.
+            2. Run `blody.exe`.
+
+            ### Integrity Verification
+            ```sh
+            sha256sum -c SHA256SUMS.txt
+            ```
