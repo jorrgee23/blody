@@ -8,6 +8,39 @@ pub fn main() -> u8 {
         sound.AudioSys
     } {
         let args = std.os.args()
+        if args.len() > 0 && args[0] == "--lyrics" {
+            let title = if args.len() > 1 { args[1].clone() } else { "Instant Crush" }
+            let artist = if args.len() > 2 { args[2].clone() } else { "Daft Punk" }
+            let _ = std.sys.Stdio.write_out("Fetching lyrics for: $title — $artist\n") catch { _ => () }
+            let data = ytmusic.fetch_lyrics(title, artist, 0)
+            match data {
+                ytmusic.LyricsData.Synced { lines } => {
+                    let _ = std.sys.Stdio.write_out("SYNCED OK: ${lines.len()} lines\n") catch { _ => () }
+                    let lim = if lines.len() < 5 { lines.len() } else { 5 }
+                    for i in 0..lim {
+                        let _ = std.sys.Stdio.write_out("  [${lines[i].time_ms}ms] ${lines[i].text}\n") catch { _ => () }
+                    }
+                    if lines.len() > 3 {
+                        let mid_ms = lines[2].time_ms + 500
+                        let act = ytmusic.active_lyric_index(lines, mid_ms)
+                        let _ = std.sys.Stdio.write_out("active_lyric_index($mid_ms) -> ${if act is .Some(a) { "$a" } else { "None" }}\n") catch { _ => () }
+                    }
+                    return 0
+                }
+                ytmusic.LyricsData.Plain { lines } => {
+                    let _ = std.sys.Stdio.write_out("PLAIN OK: ${lines.len()} lines\n") catch { _ => () }
+                    return 0
+                }
+                ytmusic.LyricsData.Instrumental => {
+                    let _ = std.sys.Stdio.write_out("INSTRUMENTAL\n") catch { _ => () }
+                    return 0
+                }
+                ytmusic.LyricsData.Empty => {
+                    let _ = std.sys.Stdio.write_out("EMPTY (no lyrics found)\n") catch { _ => () }
+                    return 1
+                }
+            }
+        }
         if args.len() > 0 && args[0] == "--explore" {
             let _ = std.sys.Stdio.write_out("Fetching global top albums...\n") catch { _ => () }
             let albums = ytmusic.explore_albums(ytmusic.Locale {}) catch {

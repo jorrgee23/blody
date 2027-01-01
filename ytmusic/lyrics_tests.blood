@@ -1,0 +1,78 @@
+namespace ytmusic
+
+test "url_encode encodes spaces and UTF-8 accents" {
+    assert(url_encode("Daft Punk") == "Daft%20Punk")
+    assert(url_encode("a-b_c.d~e") == "a-b_c.d~e")
+    assert(url_encode("Canción") == "Canci%C3%B3n")
+}
+
+test "clean_track_title strips feat and video suffixes" {
+    assert(clean_track_title("Instant Crush (feat. Julian Casablancas)") == "Instant Crush")
+    assert(clean_track_title("Song [Official Video]") == "Song")
+    assert(clean_track_title("Track (Remastered 2024)") == "Track")
+    assert(clean_track_title("Normal Title") == "Normal Title")
+}
+
+test "parse_lrc parses multi-tags, fractions, sorts, and skips metadata" {
+    let raw = """
+        [ar:Daft Punk]
+        [ti:Instant Crush]
+        [00:30.70] Second line
+        [00:26.31][01:10.500] Repeated line
+        [00:28.5] Middle line
+        [00:40.00]
+        """
+    let lines = parse_lrc(raw)
+    assert(lines.len() == 4)
+    assert(lines[0].time_ms == 26310)
+    assert(lines[0].text == "Repeated line")
+    assert(lines[1].time_ms == 28500)
+    assert(lines[1].text == "Middle line")
+    assert(lines[2].time_ms == 30700)
+    assert(lines[2].text == "Second line")
+    assert(lines[3].time_ms == 70500)
+    assert(lines[3].text == "Repeated line")
+}
+
+test "active_lyric_index uses binary search with 200ms lookahead" {
+    let lines: Vec<LyricLine> = [
+        LyricLine { time_ms: 10000, text: "A" },
+        LyricLine { time_ms: 20000, text: "B" },
+        LyricLine { time_ms: 35000, text: "C" },
+    ]
+    assert(active_lyric_index(lines, 5000).is_none())
+    assert(active_lyric_index(lines, 9850) == .Some(0))
+    assert(active_lyric_index(lines, 19799) == .Some(0))
+    assert(active_lyric_index(lines, 19800) == .Some(1))
+    assert(active_lyric_index(lines, 99000) == .Some(2))
+}
+
+test "parse_lrclib_entry prioritizes synced, then plain, then instrumental" {
+    let synced_json = """
+        {"instrumental":false,"syncedLyrics":"[00:10.00] Hello\\n[00:20.00] World","plainLyrics":"Hello\\nWorld"}
+        """
+    let d1 = parse_lrclib_entry(std.json.Cursor.new(std.bytes.of_str(synced_json)))
+    assert(d1 is .Synced { lines: _ })
+    if d1 is .Synced { lines } {
+        assert(lines.len() == 2)
+        assert(lines[0].text == "Hello")
+    }
+
+    let plain_json = """
+        {"instrumental":false,"syncedLyrics":"","plainLyrics":"Line one\\n\\n\\nLine two\\n"}
+        """
+    let d2 = parse_lrclib_entry(std.json.Cursor.new(std.bytes.of_str(plain_json)))
+    assert(d2 is .Plain { lines: _ })
+    if d2 is .Plain { lines } {
+        assert(lines.len() == 3)
+        assert(lines[0] == "Line one")
+        assert(lines[1] == "")
+        assert(lines[2] == "Line two")
+    }
+
+    let inst_json = """
+        {"instrumental":true,"syncedLyrics":"","plainLyrics":""}
+        """
+    let d3 = parse_lrclib_entry(std.json.Cursor.new(std.bytes.of_str(inst_json)))
+    assert(d3 == .Instrumental)
+}

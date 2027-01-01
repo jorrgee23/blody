@@ -219,7 +219,11 @@ fn draw_track_grid(s: State, covers: Covers, mut v: ui.View<Msg>, prefix: str, t
                 let card_st = if is_cur { st_card_active } else { st_card }
 
                 v.col("${prefix}_card_$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
-                    v.on_click(Msg.PlayTrack { track: t.clone() })
+                    if is_cur {
+                        v.on_click(Msg.OpenFullscreenPlayer)
+                    } else {
+                        v.on_click(Msg.PlayTrack { track: t.clone() })
+                    }
                     draw_cover(mut v, covers, "${prefix}_cov_$i", t.thumb_url, 152.0)
                     v.col("${prefix}_info_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                         v.text("${prefix}_t_$i", t.title, st_title)
@@ -617,14 +621,23 @@ fn draw_player_bar(s: State, covers: Covers, mut v: ui.View<Msg>) {
     let bar_w = if raw_bar_w < 140.0 { 140.0 } else { raw_bar_w }
 
     v.row("player_bar", ui.Box { w: .Fill, h: .Fixed { pt: 92.0 }, gap: 18.0, align: .Center, style: st_bar }) { mut v =>
-        // Left: Cover + Track Info + Centered Heart
-        v.row("now_left", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        // Left: Cover + Track Info (clickable to open fullscreen player) + Centered Heart
+        let st_np_open = v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(c_surface_hover())
+            radius: 0.0
+            pad: ui.Insets.xy(4.0, 4.0)
+        })
+        v.row("now_left", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
             if s.now_playing is .Some(t) {
-                draw_cover(mut v, covers, "np_cov", t.thumb_url, 58.0)
-                v.col("now_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                    v.text("np_title", t.title, st_fg)
-                    v.text("np_artist", t.artist, st_muted)
-                    v.text("np_stat", s.player_status, st_muted)
+                v.row("np_open", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st_np_open }) { mut v =>
+                    v.on_click(Msg.OpenFullscreenPlayer)
+                    draw_cover(mut v, covers, "np_cov", t.thumb_url, 58.0)
+                    v.col("now_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("np_title", t.title, st_fg)
+                        v.text("np_artist", t.artist, st_muted)
+                        v.text("np_stat", s.player_status, st_muted)
+                    }
                 }
                 let liked = s.library.is_liked(t.id)
                 draw_like_btn(mut v, "np_like", liked, s.accent, t, 32.0)
@@ -738,6 +751,8 @@ fn draw_shortcuts_overlay(s: State, mut v: ui.View<Msg>) {
                 ("S  /  R", "Aleatorio / Repetir"),
                 ("Ctrl + L  o  /", "Ir a Búsqueda"),
                 ("Ctrl + 1 / 2 / 3 / 4", "Búsqueda / Me gustas / Explorar / Listas"),
+                ("P", "Reproductor grande"),
+                ("L", "Letra en tiempo real (en vista grande)"),
                 ("?", "Mostrar u ocultar atajos"),
             ]
             for i in 0..pairs.len() {
@@ -755,7 +770,7 @@ fn draw_shortcuts_overlay(s: State, mut v: ui.View<Msg>) {
 pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let ctrl = ui.Mods { ctrl: true }
-    let typing_page = s.page == .Search || s.page == .Playlists
+    let typing_page = (s.page == .Search || s.page == .Playlists) && !s.fullscreen_player
 
     v.key(ui.KeyIn.Left, ctrl, Msg.PrevTrack)
     v.key(ui.KeyIn.Right, ctrl, Msg.NextTrack)
@@ -776,16 +791,24 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
         v.key(ui.KeyIn.Char { ch: 109 }, none, Msg.ToggleMute)
         v.key(ui.KeyIn.Char { ch: 115 }, none, Msg.ToggleShuffle)
         v.key(ui.KeyIn.Char { ch: 114 }, none, Msg.ToggleRepeat)
+        v.key(ui.KeyIn.Char { ch: 112 }, none, if s.fullscreen_player { Msg.CloseFullscreenPlayer } else { Msg.OpenFullscreenPlayer })
+        if s.fullscreen_player {
+            v.key(ui.KeyIn.Char { ch: 108 }, none, Msg.ToggleFsLyrics)
+        }
         v.key(ui.KeyIn.Char { ch: 63 }, none, Msg.ToggleShortcuts)
     }
 
     v.stack("root_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                draw_sidebar(s, logo_id, mut v)
-                draw_main(s, covers, mut v)
+        if s.fullscreen_player && s.now_playing.is_some() {
+            draw_fullscreen_player(s, covers, mut v)
+        } else {
+            v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    draw_sidebar(s, logo_id, mut v)
+                    draw_main(s, covers, mut v)
+                }
+                draw_player_bar(s, covers, mut v)
             }
-            draw_player_bar(s, covers, mut v)
         }
         if s.show_shortcuts {
             draw_shortcuts_overlay(s, mut v)

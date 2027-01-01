@@ -1,0 +1,395 @@
+namespace ytmusic
+
+@derive(Eq)
+pub struct LyricLine {
+    pub time_ms: u64
+    pub text: str
+}
+
+@derive(Eq)
+pub enum LyricsData {
+    Empty
+    Instrumental
+    Plain { lines: Vec<str> }
+    Synced { lines: Vec<LyricLine> }
+}
+
+const UA_LRCLIB: str = "Blody/0.1 (https://github.com/jorrgee23/blody)"
+
+fn hex_digit_upper(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'A' + (n - 10u8) }
+}
+
+/// Percent-encodes UTF-8 bytes for URL query parameters.
+pub fn url_encode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() * 2 + 4)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let unreserved = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '-'
+            || b == '_'
+            || b == '.'
+            || b == '~'
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit_upper(b >> 4))
+            out.push_byte(hex_digit_upper(b & 0x0Fu8))
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+fn is_noise_suffix(inner: str) -> bool {
+    let low = std.text.ascii_lower_str(inner)
+    let marks: Vec<str> = [
+        "feat",
+        "ft.",
+        "official",
+        "lyric",
+        "audio",
+        "video",
+        "visualizer",
+        "remaster",
+        "version",
+        "edit",
+    ]
+    for i in 0..marks.len() {
+        if low.contains(marks[i]) {
+            return true
+        }
+    }
+    false
+}
+
+fn strip_bracketed_noise(title: str, open_ch: u8, close_ch: u8) -> str {
+    let out = std.bytes.Bytes.with_capacity(title.len())
+    let i: u64 = 0
+    while i < title.len() {
+        let b = title.byte(i)
+        if b == open_ch {
+            let j = i + 1
+            while j < title.len() && title.byte(j) != close_ch {
+                j += 1
+            }
+            if j < title.len() {
+                let inner = title[i + 1..j].clone()
+                if is_noise_suffix(inner) {
+                    i = j + 1
+                    continue
+                }
+                for k in i..j + 1 {
+                    out.push_byte(title.byte(k))
+                }
+                i = j + 1
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let raw = out.to_str() catch { _ => return title.trim() }
+    raw.trim()
+}
+
+/// Strips parenthetical/bracketed noise like `(feat. ...)`, `[Official Video]`, `(Remastered)`.
+pub fn clean_track_title(title: str) -> str {
+    let s1 = strip_bracketed_noise(title, '(', ')')
+    let s2 = strip_bracketed_noise(s1, '[', ']')
+    // Collapse double spaces left after removal
+    let out = std.bytes.Bytes.with_capacity(s2.len())
+    let prev_space = false
+    for i in 0..s2.len() {
+        let b = s2.byte(i)
+        if b == ' ' {
+            if !prev_space {
+                out.push_byte(b)
+            }
+            prev_space = true
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let collapsed = out.to_str() catch { _ => return s2.trim() }
+    collapsed.trim()
+}
+
+/// Extracts the primary artist before collaboration separators.
+pub fn clean_artist_name(artist: str) -> str {
+    let trimmed = artist.trim()
+    let seps: Vec<str> = [", ", " & ", " x ", " X ", " feat.", " ft.", " FEAT.", " FT."]
+    let best_end = trimmed.len()
+    for i in 0..seps.len() {
+        if (try { trimmed.find(seps[i])? }) is .Ok(pos) {
+            if pos < best_end {
+                best_end = pos
+            }
+        }
+    }
+    trimmed[0..best_end].trim()
+}
+
+fn parse_lrc_tag_ms(tag: str) -> Option<u64> {
+    // Expects "mm:ss", "mm:ss.x", "mm:ss.xx", or "mm:ss.xxx"
+    if tag.len() < 4 {
+        return .None
+    }
+    let colon = tag.find(":") catch { _ => return .None }
+    if colon == 0 || colon + 1 >= tag.len() {
+        return .None
+    }
+    let mm_s = tag[0..colon].clone()
+    let rest = tag[colon + 1..tag.len()].clone()
+    let mm = std.num.parse_u64(mm_s) catch { _ => return .None }
+
+    let ss_s = rest.clone()
+    let frac_ms: u64 = 0
+    if (try { rest.find(".")? }) is .Ok(dot) {
+        ss_s = rest[0..dot].clone()
+        let frac_s = rest[dot + 1..rest.len()].clone()
+        if !frac_s.is_empty() {
+            let frac_val = std.num.parse_u64(frac_s) catch { _ => return .None }
+            if frac_s.len() == 1 {
+                frac_ms = frac_val * 100
+            } else if frac_s.len() == 2 {
+                frac_ms = frac_val * 10
+            } else if frac_s.len() == 3 {
+                frac_ms = frac_val
+            } else {
+                let first3 = frac_s[0..3].clone()
+                frac_ms = std.num.parse_u64(first3) catch { _ => 0 }
+            }
+        }
+    } else if (try { rest.find(":")? }) is .Ok(dot2) {
+        ss_s = rest[0..dot2].clone()
+        let frac_s = rest[dot2 + 1..rest.len()].clone()
+        if !frac_s.is_empty() {
+            let frac_val = std.num.parse_u64(frac_s) catch { _ => return .None }
+            frac_ms = if frac_s.len() == 2 { frac_val * 10 } else if frac_s.len() == 1 { frac_val * 100 } else { frac_val }
+        }
+    }
+    let ss = std.num.parse_u64(ss_s) catch { _ => return .None }
+    if ss >= 60 {
+        return .None
+    }
+    .Some(mm * 60000 + ss * 1000 + frac_ms)
+}
+
+/// Parses an LRC string into timestamp-sorted lyric lines.
+pub fn parse_lrc(lrc: str) -> Vec<LyricLine> {
+    let out: Vec<LyricLine> = []
+    let raw_lines = lrc.lines()
+    for li in 0..raw_lines.len() {
+        let line = raw_lines[li].trim()
+        if line.is_empty() {
+            continue
+        }
+        let stamps: Vec<u64> = []
+        let pos: u64 = 0
+        let saw_meta = false
+        while pos < line.len() && line.byte(pos) == '[' {
+            let close = pos + 1
+            while close < line.len() && line.byte(close) != ']' {
+                close += 1
+            }
+            if close >= line.len() {
+                break
+            }
+            let inner = line[pos + 1..close].clone()
+            if parse_lrc_tag_ms(inner) is .Some(ms) {
+                stamps.push(ms)
+                pos = close + 1
+            } else {
+                saw_meta = true
+                pos = close + 1
+                break
+            }
+        }
+        if stamps.is_empty() {
+            if saw_meta {
+                continue
+            }
+            continue
+        }
+        let text = line[pos..line.len()].trim()
+        if text.is_empty() {
+            continue
+        }
+        for si in 0..stamps.len() {
+            out.push(LyricLine {
+                time_ms: stamps[si]
+                text: text.clone()
+            })
+        }
+    }
+
+    // In-place insertion sort by time_ms (stable for equal timestamps)
+    for i in 1..out.len() {
+        let cur = out[i].clone()
+        let j = i
+        while j > 0 && out[j - 1].time_ms > cur.time_ms {
+            out[j] = out[j - 1].clone()
+            j -= 1
+        }
+        out[j] = move cur
+    }
+    out
+}
+
+/// Binary search for the active lyric line index at `elapsed_ms` (with 200ms lookahead).
+pub fn active_lyric_index(lines: [LyricLine], elapsed_ms: u64) -> Option<u64> {
+    if lines.is_empty() {
+        return .None
+    }
+    let target = elapsed_ms + 200
+    let lo: u64 = 0
+    let hi = lines.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if lines[mid].time_ms <= target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0 {
+        .None
+    } else {
+        .Some(lo - 1)
+    }
+}
+
+/// Parses a single LRCLIB JSON entry cursor into `LyricsData`.
+pub fn parse_lrclib_entry(c: std.json.Cursor) -> LyricsData {
+    let synced_raw = jstr(c, "syncedLyrics")
+    if !synced_raw.is_empty() {
+        let parsed = parse_lrc(synced_raw)
+        if !parsed.is_empty() {
+            return .Synced { lines: move parsed }
+        }
+    }
+    let plain_raw = jstr(c, "plainLyrics")
+    if !plain_raw.is_empty() {
+        let raw_lines = plain_raw.lines()
+        let out: Vec<str> = []
+        let prev_blank = true
+        for i in 0..raw_lines.len() {
+            let l = raw_lines[i].trim()
+            if l.is_empty() {
+                if !prev_blank {
+                    out.push("")
+                    prev_blank = true
+                }
+            } else {
+                out.push(l)
+                prev_blank = false
+            }
+        }
+        while !out.is_empty() && out[out.len() - 1].is_empty() {
+            let _ = out.pop() catch { _ => "" }
+        }
+        if !out.is_empty() {
+            return .Plain { lines: move out }
+        }
+    }
+    let is_inst = c.bool_or("instrumental", false) catch { _ => false }
+    if is_inst {
+        return .Instrumental
+    }
+    .Empty
+}
+
+fn fetch_lrclib_bytes(url: str) -> Option<Vec<u8>> needs { http.Client } {
+    let res = try { fetch_url(url, UA_LRCLIB)? }
+    match move res {
+        .Ok(b) => .Some(move b)
+        .Err(_) => .None
+    }
+}
+
+fn abs_diff_f64(a: f64, b: f64) -> f64 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// Fetches real-time synchronized lyrics (or plain/instrumental fallback) from LRCLIB.
+pub fn fetch_lyrics(title: str, artist: str, duration_sec: u64) -> LyricsData needs { http.Client } {
+    let best_plain: LyricsData = .Empty
+
+    // 1. Exact /api/get lookup with duration
+    let url1 = if duration_sec > 0 {
+        "https://lrclib.net/api/get?artist_name=${url_encode(artist)}&track_name=${url_encode(title)}&duration=$duration_sec"
+    } else {
+        "https://lrclib.net/api/get?artist_name=${url_encode(artist)}&track_name=${url_encode(title)}"
+    }
+    if fetch_lrclib_bytes(url1) is .Some(raw1) {
+        let d1 = parse_lrclib_entry(std.json.Cursor.new(raw1))
+        if d1 is .Synced { lines: _ } {
+            return d1
+        }
+        if !(d1 is .Empty) {
+            best_plain = move d1
+        }
+    }
+
+    // 2. Cleaned /api/get lookup (strips "(feat. ...)", "[Official Video]", extra artists)
+    let ct = clean_track_title(title)
+    let ca = clean_artist_name(artist)
+    let url2 = "https://lrclib.net/api/get?artist_name=${url_encode(ca)}&track_name=${url_encode(ct)}"
+    if fetch_lrclib_bytes(url2) is .Some(raw2) {
+        let d2 = parse_lrclib_entry(std.json.Cursor.new(raw2))
+        if d2 is .Synced { lines: _ } {
+            return d2
+        }
+        if best_plain is .Empty && !(d2 is .Empty) {
+            best_plain = move d2
+        }
+    }
+
+    // 3. Fallback /api/search preferring synced entries matching duration within 25s
+    let q = if ca.is_empty() { ct.clone() } else { "$ct $ca" }
+    let url3 = "https://lrclib.net/api/search?q=${url_encode(q)}"
+    if fetch_lrclib_bytes(url3) is .Some(raw3) {
+        let cur = std.json.Cursor.new(raw3)
+        let first_synced: LyricsData = .Empty
+        let target_dur = duration_sec.to_f64()
+        loop {
+            let .Some(el) = jnext(mut cur) else { break }
+            let d = parse_lrclib_entry(el)
+            match move d {
+                LyricsData.Synced { lines } => {
+                    if duration_sec > 0 {
+                        let entry_dur = el.f64_or("duration", 0.0) catch { _ => 0.0 }
+                        if entry_dur > 0.0 && abs_diff_f64(entry_dur, target_dur) <= 25.0 {
+                            return .Synced { lines: move lines }
+                        }
+                    } else {
+                        return .Synced { lines: move lines }
+                    }
+                    if first_synced is .Empty {
+                        first_synced = .Synced { lines: move lines }
+                    }
+                }
+                LyricsData.Plain { lines } => {
+                    if best_plain is .Empty {
+                        best_plain = .Plain { lines: move lines }
+                    }
+                }
+                LyricsData.Instrumental => {
+                    if best_plain is .Empty {
+                        best_plain = .Instrumental
+                    }
+                }
+                LyricsData.Empty => {}
+            }
+        }
+        if !(first_synced is .Empty) {
+            return first_synced
+        }
+    }
+
+    best_plain
+}

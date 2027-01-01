@@ -7,6 +7,11 @@ enum SearchJob {
     Quit
 }
 
+enum LyricsJob {
+    Fetch { track: SavedTrack }
+    Quit
+}
+
 enum PlayerCmd {
     Play { track: SavedTrack }
     TogglePause
@@ -85,6 +90,30 @@ fn search_worker(
                 }
                 let _ = events.try_send(Msg.AlbumTracksLoaded { browse_id: album.browse_id, tracks: move out })
             }
+        }
+    }
+}
+
+fn lyrics_worker(
+    jobs: std.sync.Channel<LyricsJob>,
+    events: std.sync.Channel<Msg>,
+) needs { http.Client } {
+    loop {
+        let first = jobs.recv() catch { _ => break }
+        let pending_track: Option<SavedTrack> = match move first {
+            LyricsJob.Quit => break
+            LyricsJob.Fetch { track } => .Some(move track)
+        }
+        // Coalesce queued skips so we only fetch lyrics for the latest song
+        while jobs.try_recv() is .Ok(next_job) {
+            match move next_job {
+                LyricsJob.Quit => return
+                LyricsJob.Fetch { track } => pending_track = .Some(move track)
+            }
+        }
+        if move pending_track is .Some(t) {
+            let data = ytmusic.fetch_lyrics(t.title, t.artist, t.duration_sec)
+            let _ = events.try_send(Msg.LyricsLoaded { track_id: t.id, data: move data })
         }
     }
 }
@@ -409,6 +438,8 @@ pub fn main() -> u8 {
     } {
         let search_ch: std.sync.Channel<SearchJob> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move search_ch)
+        let lyrics_ch: std.sync.Channel<LyricsJob> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move lyrics_ch)
         let player_ch: std.sync.Channel<PlayerCmd> = std.sync.Channel.unbounded()
         defer std.sync.Channel.release(move player_ch)
         let ui_events: std.sync.Channel<Msg> = std.sync.Channel.unbounded()
@@ -431,6 +462,7 @@ pub fn main() -> u8 {
 
         scope {
             let t_search = fork { search_worker(locale, search_ch, ui_events) }
+            let t_lyrics = fork { lyrics_worker(lyrics_ch, ui_events) }
             let t_player = fork { player_worker(player_ch, ui_events) }
             let t_covers = fork { cover_worker(cover_reqs, cover_ready) }
 
@@ -491,6 +523,9 @@ pub fn main() -> u8 {
                     }
                     let _ = player_ch.try_send(PlayerCmd.Play { track: move track })
                 }
+                if std.mem.take(mut state.pending_lyrics) is .Some(track) {
+                    let _ = lyrics_ch.try_send(LyricsJob.Fetch { track: move track })
+                }
                 if state.pending_toggle_pause {
                     state.pending_toggle_pause = false
                     let _ = player_ch.try_send(PlayerCmd.TogglePause)
@@ -520,9 +555,11 @@ pub fn main() -> u8 {
             }
 
             let _ = search_ch.try_send(SearchJob.Quit)
+            let _ = lyrics_ch.try_send(LyricsJob.Quit)
             let _ = player_ch.try_send(PlayerCmd.Quit)
             let _ = cover_reqs.try_send("")
             let _ = t_search.join()
+            let _ = t_lyrics.join()
             let _ = t_player.join()
             let _ = t_covers.join()
         }

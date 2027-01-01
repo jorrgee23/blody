@@ -30,6 +30,7 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 - **Global Top Albums** — Explore shows the most-listened albums globally right now in a 4-column grid; click any album to browse and play its full YouTube Music tracklist.
 - **Instant 0%–100% Seeking** — Uses YouTube Music HLS audio-only AAC-LC (`128 kbps`, `44.1 kHz`) decoded natively via embedded `uaac.h` over `miniaudio`, avoiding the 1 MB `HTTP 403` cap on direct unauthenticated streams.
 - **Continuous Player Bar & Vector Icons** — Single continuous progress and volume bars with crisp square thumbs, drag-and-click seeking, shuffle, repeat, mute, and custom centered canvas vector icons.
+- **Fullscreen Player & Real-Time Lyrics** — Click the currently playing song (or press `P`) to open a large centered player with side Previous/Next controls and OS fullscreen toggle; scroll down (or press `L`) to view synchronized real-time lyrics powered by [LRCLIB](https://lrclib.net/), starting at the current line, freely scrollable and click-to-seek.
 
 ## Architecture
 
@@ -51,7 +52,9 @@ Inspired by [Bloodify](https://github.com/awesamarth/bloodify) (macOS-only) and 
 | `S` / `R` | Toggle Shuffle / Repeat |
 | `Ctrl + L` or `/` | Open Search |
 | `Ctrl + 1` / `2` / `3` / `4` | Search / Liked Songs / Explore / Playlists |
-| `?` / `Esc` | Open / Close Shortcuts Overlay |
+| `P` | Toggle Fullscreen Player |
+| `L` | Toggle Real-Time Lyrics *(in Fullscreen Player)* |
+| `?` / `Esc` | Open / Close Shortcuts Overlay or Fullscreen Player |
 
 ## Build & Run
 

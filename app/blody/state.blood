@@ -50,6 +50,16 @@ pub enum Msg {
     ToggleMute
     ToggleShortcuts
     CloseOverlay
+    OpenFullscreenPlayer
+    CloseFullscreenPlayer
+    ToggleOsFullscreen
+    OpenFsLyrics
+    CloseFsLyrics
+    ToggleFsLyrics
+    LyricsWheel { dy: f32, cur_off: f32, max_off: f32 }
+    LyricsFollow
+    SeekMs { target_ms: u64 }
+    LyricsLoaded { track_id: str, data: ytmusic.LyricsData }
     SeekRelative { delta_sec: i64 }
     SeekPermille { permille: u64 }
     VolumeUp
@@ -101,12 +111,21 @@ pub struct State {
     pub volume: f32 = 0.85
     pub prev_volume: f32 = 0.85
     pub win_w: f32 = 1280.0
+    pub win_h: f32 = 800.0
     pub show_shortcuts: bool = false
+    pub fullscreen_player: bool = false
+    pub fs_show_lyrics: bool = false
+    pub fs_mode_tick: u64 = 0
+    pub lyrics_track_id: str = ""
+    pub lyrics_loading: bool = false
+    pub lyrics: ytmusic.LyricsData = ytmusic.LyricsData.Empty
+    pub lyrics_off: Option<f32> = .None
     pub shuffle_seed: u64 = 1337
     // Outgoing commands for worker threads (drained by main loop)
     pub pending_search: Option<(u64, str)> = .None
     pub pending_album_load: Option<SavedAlbum> = .None
     pub pending_play: Option<SavedTrack> = .None
+    pub pending_lyrics: Option<SavedTrack> = .None
     pub pending_toggle_pause: bool = false
     pub pending_volume: Option<f32> = .None
     pub pending_seek_ms: Option<u64> = .None
@@ -142,6 +161,11 @@ fn start_track(mut s: State, move track: SavedTrack) {
     s.library_dirty = true
     s.elapsed_ms = 0
     s.duration_ms = track.duration_sec * 1000
+    s.lyrics_track_id = track.id.clone()
+    s.lyrics_loading = true
+    s.lyrics = ytmusic.LyricsData.Empty
+    s.lyrics_off = .None
+    s.pending_lyrics = .Some(track.clone())
     s.now_playing = .Some(track.clone())
     s.playing = true
     s.player_status = "Cargando..."
@@ -179,7 +203,7 @@ fn trigger_search(mut s: State, query: str) {
     s.pending_search = .Some((s.search_seq, q))
 }
 
-pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Tick => {
             s.tick_count += 1
@@ -300,7 +324,81 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.pending_volume = .Some(s.volume)
         }
         Msg.ToggleShortcuts => s.show_shortcuts = !s.show_shortcuts
-        Msg.CloseOverlay => s.show_shortcuts = false
+        Msg.CloseOverlay => {
+            if s.show_shortcuts {
+                s.show_shortcuts = false
+            } else if s.fullscreen_player {
+                s.fullscreen_player = false
+                s.fs_show_lyrics = false
+                s.lyrics_off = .None
+            }
+        }
+        Msg.OpenFullscreenPlayer => {
+            if s.now_playing.is_some() {
+                s.fullscreen_player = true
+                s.fs_show_lyrics = false
+                s.lyrics_off = .None
+                s.fs_mode_tick = s.tick_count
+            }
+        }
+        Msg.CloseFullscreenPlayer => {
+            s.fullscreen_player = false
+            s.fs_show_lyrics = false
+            s.lyrics_off = .None
+        }
+        Msg.ToggleOsFullscreen => {
+            cmds.fullscreen()
+        }
+        Msg.OpenFsLyrics => {
+            s.fs_show_lyrics = true
+            s.lyrics_off = .None
+            s.fs_mode_tick = s.tick_count
+        }
+        Msg.CloseFsLyrics => {
+            s.fs_show_lyrics = false
+            s.lyrics_off = .None
+            s.fs_mode_tick = s.tick_count
+        }
+        Msg.ToggleFsLyrics => {
+            if s.fullscreen_player {
+                s.fs_show_lyrics = !s.fs_show_lyrics
+                s.lyrics_off = .None
+                s.fs_mode_tick = s.tick_count
+            }
+        }
+        Msg.LyricsWheel { dy, cur_off, max_off } => {
+            if s.tick_count >= s.fs_mode_tick + 6 {
+                if dy < -12.0 && cur_off <= 0.5 {
+                    s.fs_show_lyrics = false
+                    s.lyrics_off = .None
+                    s.fs_mode_tick = s.tick_count
+                } else {
+                    let base = if s.lyrics_off is .Some(x) { x } else { cur_off }
+                    s.lyrics_off = .Some(std.f32.clamp(base + dy, 0.0, max_off))
+                }
+            }
+        }
+        Msg.LyricsFollow => {
+            s.lyrics_off = .None
+        }
+        Msg.SeekMs { target_ms } => {
+            if s.now_playing.is_some() {
+                let clamped = if s.duration_ms > 0 && target_ms > s.duration_ms {
+                    s.duration_ms
+                } else {
+                    target_ms
+                }
+                s.elapsed_ms = clamped
+                s.pending_seek_ms = .Some(clamped)
+                s.lyrics_off = .None
+            }
+        }
+        Msg.LyricsLoaded { track_id, data } => {
+            if s.lyrics_track_id == track_id {
+                s.lyrics_loading = false
+                s.lyrics = move data
+            }
+        }
         Msg.SeekRelative { delta_sec } => {
             if s.now_playing.is_some() && s.duration_ms > 0 {
                 let cur = s.elapsed_ms.to_i64()
@@ -335,9 +433,12 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.muted = clamped == 0
             s.pending_volume = .Some(s.volume)
         }
-        Msg.Resized { w, h: _ } => {
+        Msg.Resized { w, h } => {
             if w > 300.0 {
                 s.win_w = w
+            }
+            if h > 200.0 {
+                s.win_h = h
             }
         }
         Msg.ToggleLike { track } => {

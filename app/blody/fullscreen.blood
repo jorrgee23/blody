@@ -1,0 +1,578 @@
+namespace blody
+
+fn font_fs_title() -> ui.Font { ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, explicit_face: true } }
+fn font_fs_artist() -> ui.Font { ui.Font { size_pt: 14.5, face: ui.FACE_REGULAR, explicit_face: true } }
+fn font_lyric_active() -> ui.Font { ui.Font { size_pt: 22.0, face: ui.FACE_BOLD, explicit_face: true } }
+fn font_lyric_plain() -> ui.Font { ui.Font { size_pt: 20.0, face: ui.FACE_SEMIBOLD, explicit_face: true } }
+
+fn wrap_lyric_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> Vec<str> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return [""]
+    }
+    if v.measure_text(trimmed, font) <= max_w {
+        return [trimmed]
+    }
+    let words = trimmed.split(" ")
+    let out: Vec<str> = []
+    let cur = ""
+    for i in 0..words.len() {
+        let w = words[i].trim()
+        if w.is_empty() {
+            continue
+        }
+        let cand = if cur.is_empty() { w.clone() } else { "$cur $w" }
+        if !cur.is_empty() && v.measure_text(cand, font) > max_w {
+            out.push(cur.clone())
+            cur = w.clone()
+        } else {
+            cur = cand
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur)
+    }
+    if out.is_empty() { [trimmed] } else { out }
+}
+
+struct LyricLayout {
+    rows: Vec<Vec<str>>
+    tops: Vec<f32>
+    row_h: f32
+    pad_y: f32
+}
+
+fn lay_out_lyrics(mut v: ui.View<Msg>, texts: [str], font: ui.Font, max_w: f32, row_h: f32, pad_y: f32) -> LyricLayout {
+    let rows: Vec<Vec<str>> = []
+    let tops: Vec<f32> = []
+    let y: f32 = 0.0
+    for i in 0..texts.len() {
+        let wrapped = wrap_lyric_line(mut v, texts[i], font, max_w)
+        let h = if texts[i].trim().is_empty() {
+            18.0
+        } else {
+            wrapped.len().to_f32() * row_h + pad_y
+        }
+        tops.push(y)
+        y += h
+        rows.push(move wrapped)
+    }
+    tops.push(y)
+    LyricLayout { rows: move rows, tops: move tops, row_h: row_h, pad_y: pad_y }
+}
+
+fn draw_fs_header(s: State, mut v: ui.View<Msg>) {
+    let st_hdr = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 0.0
+        pad: ui.Insets.xy(24.0, 10.0)
+    })
+    let st_caps = v.style(ui.Style { color: .Some(c_bone()), font: font_caps() })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
+
+    v.row("fs_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, gap: 10.0, align: .Center, style: st_hdr }) { mut v =>
+        v.text("fs_hdr_t", "REPRODUCIENDO AHORA", st_caps)
+        v.text("fs_hdr_s", "•  ${s.player_status}", st_muted)
+        v.space()
+        let toggle_lbl = if s.fs_show_lyrics { "↑ Reproductor" } else { "↓ Letra" }
+        v.button_box("fs_btn_ly", toggle_lbl, .Hug, .Hug, btn_style(mut v, s.fs_show_lyrics, s.accent), Msg.ToggleFsLyrics)
+        v.button_box("fs_btn_os", "Pantalla completa", .Hug, .Hug, btn_style(mut v, false, s.accent), Msg.ToggleOsFullscreen)
+        v.button_box("fs_btn_close", "✕ Cerrar", .Hug, .Hug, btn_style(mut v, false, s.accent), Msg.CloseFullscreenPlayer)
+    }
+}
+
+fn draw_fs_hero(s: State, t: SavedTrack, covers: Covers, mut v: ui.View<Msg>) {
+    let st_side_btn = v.style(ui.Style {
+        bg: .Some(c_surface())
+        hover_bg: .Some(c_surface_hover())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 0.0
+    })
+    let st_icon_btn = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        border_w: 1.0
+        border: .Some(ui.Color.clear())
+        radius: 0.0
+    })
+    let st_icon_btn_on = v.style(ui.Style {
+        bg: .Some(s.accent.surface_tint(c_surface(), 0.28))
+        hover_bg: .Some(c_surface_hover())
+        border_w: 1.0
+        border: .Some(s.accent.to_ui(0.9))
+        radius: 0.0
+    })
+    let st_play_btn = v.style(ui.Style {
+        bg: .Some(s.accent.to_ui(1.0))
+        hover_bg: .Some(s.accent.surface_tint(c_fg(), 0.14))
+        border_w: 1.0
+        border: .Some(s.accent.to_ui(1.0))
+        radius: 0.0
+    })
+    let st_cov_frame = v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 1.0
+        border: .Some(s.accent.to_ui(0.55))
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        clip_children: true
+    })
+    let st_title = v.style(ui.Style { color: .Some(c_fg()), font: font_fs_title() })
+    let st_artist = v.style(ui.Style { color: .Some(c_muted()), font: font_fs_artist() })
+    let st_time = v.style(ui.Style { color: .Some(c_muted()), font: font_mono() })
+    let st_cue = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 0.0
+        color: .Some(c_muted())
+        font: font_small()
+    })
+
+    let side = std.f32.clamp(std.f32.min(s.win_w * 0.34, s.win_h * 0.42), 200.0, 380.0)
+    let bar_w = std.f32.clamp(s.win_w * 0.50, 320.0, 660.0)
+    let progress_ratio: f32 = if s.duration_ms > 0 {
+        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let mode_tick = s.fs_mode_tick
+    let cur_tick = s.tick_count
+
+    v.col("fs_hero_wrap", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        v.stack("fs_hero", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("fs_center", ui.Box { w: .Fill, h: .Fill, gap: 22.0, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 16.0) }) { mut v =>
+                // Cover flanked by Prev / Next buttons
+                v.row("fs_art_row", ui.Box { w: .Hug, h: .Hug, gap: 36.0, align: .Center, justify: .Center }) { mut v =>
+                    v.row("fs_prev", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center, style: st_side_btn }) { mut v =>
+                        v.on_click(Msg.PrevTrack)
+                        icon_prev(mut v, "fs_prev_ic", 24.0, c_fg())
+                    }
+                    v.col("fs_cov_frame", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st_cov_frame }) { mut v =>
+                        draw_cover(mut v, covers, "fs_cov", t.thumb_url, side)
+                    }
+                    v.row("fs_next", ui.Box { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center, style: st_side_btn }) { mut v =>
+                        v.on_click(Msg.NextTrack)
+                        icon_next(mut v, "fs_next_ic", 24.0, c_fg())
+                    }
+                }
+
+                // Title & Artist
+                v.col("fs_meta", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.text("fs_title", t.title, st_title)
+                    let sub = if t.album.is_empty() { t.artist.clone() } else { "${t.artist}  •  ${t.album}" }
+                    v.text("fs_artist", sub, st_artist)
+                }
+
+                // Large continuous progress bar
+                v.row("fs_prog_row", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                    v.col("fs_t_el_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .End }) { mut v =>
+                        v.text("fs_t_el", format_ms(s.elapsed_ms), st_time)
+                    }
+                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, s.accent.to_ui(1.0), true)
+                    v.col("fs_t_tot_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .Start }) { mut v =>
+                        v.text("fs_t_tot", format_ms(s.duration_ms), st_time)
+                    }
+                }
+
+                // Transport & Utility Row
+                v.row("fs_ctrl_row", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+                    v.row("fs_shuf", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.shuffle { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
+                        v.on_click(Msg.ToggleShuffle)
+                        icon_shuffle(mut v, "fs_shuf_ic", 18.0, if s.shuffle { c_fg() } else { c_muted() })
+                    }
+                    v.row("fs_play", ui.Box { w: .Fixed { pt: 54.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
+                        v.on_click(Msg.TogglePlay)
+                        if s.playing {
+                            icon_pause(mut v, "fs_pause_ic", 20.0, c_fg())
+                        } else {
+                            icon_play(mut v, "fs_play_ic", 20.0, c_fg())
+                        }
+                    }
+                    v.row("fs_rep", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.repeat { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
+                        v.on_click(Msg.ToggleRepeat)
+                        icon_repeat(mut v, "fs_rep_ic", 18.0, if s.repeat { c_fg() } else { c_muted() })
+                    }
+                    let liked = s.library.is_liked(t.id)
+                    draw_like_btn(mut v, "fs_like", liked, s.accent, t, 36.0)
+                    let is_muted = s.muted || s.volume < 0.01
+                    v.row("fs_mute", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
+                        v.on_click(Msg.ToggleMute)
+                        icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_fg() } else { c_muted() }, is_muted)
+                    }
+                    let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
+                    draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, s.accent.to_ui(1.0), false)
+                }
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Wheel { dy, .. } => {
+                        if dy > 8.0 && cur_tick >= mode_tick + 6 {
+                            ui.Reply.Send(Msg.OpenFsLyrics)
+                        } else {
+                            ui.Reply.Pass
+                        }
+                    }
+                    _ => ui.Reply.Pass
+                }
+            }
+        }
+
+        // Bottom Scroll Cue
+        let cue_txt = if s.lyrics_loading {
+            "↓  Desliza hacia abajo para ver la letra  •  Buscando..."
+        } else if s.lyrics is .Synced { lines: _ } {
+            "↓  Desliza hacia abajo para ver la letra en tiempo real"
+        } else if s.lyrics is .Plain { lines: _ } {
+            "↓  Desliza hacia abajo para ver la letra"
+        } else if s.lyrics is .Instrumental {
+            "↓  Canción instrumental"
+        } else {
+            "↓  Desliza hacia abajo para ver la letra"
+        }
+        v.row("fs_cue", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, style: st_cue }) { mut v =>
+            v.on_click(Msg.OpenFsLyrics)
+            v.text("fs_cue_t", cue_txt, st_cue)
+        }
+    }
+}
+
+fn draw_fs_mini_player(s: State, t: SavedTrack, covers: Covers, mut v: ui.View<Msg>) {
+    let st_mini = v.style(ui.Style {
+        bg: .Some(s.accent.surface_tint(c_surface(), 0.22))
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 0.0
+        pad: ui.Insets.xy(24.0, 10.0)
+    })
+    let st_back = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        radius: 0.0
+        pad: ui.Insets.xy(6.0, 4.0)
+    })
+    let st_icon_btn = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        radius: 0.0
+    })
+    let st_play_btn = v.style(ui.Style {
+        bg: .Some(s.accent.to_ui(1.0))
+        hover_bg: .Some(s.accent.surface_tint(c_fg(), 0.14))
+        border_w: 1.0
+        border: .Some(s.accent.to_ui(1.0))
+        radius: 0.0
+    })
+    let st_fg = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
+    let st_time = v.style(ui.Style { color: .Some(c_muted()), font: font_mono() })
+
+    let bar_w = std.f32.clamp(s.win_w * 0.26, 160.0, 340.0)
+    let progress_ratio: f32 = if s.duration_ms > 0 {
+        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    } else {
+        0.0
+    }
+
+    v.row("fs_mini", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, gap: 16.0, align: .Center, style: st_mini }) { mut v =>
+        v.row("fs_mini_left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug, gap: 12.0, align: .Center, style: st_back }) { mut v =>
+            v.on_click(Msg.CloseFsLyrics)
+            draw_cover(mut v, covers, "fs_mini_cov", t.thumb_url, 46.0)
+            v.col("fs_mini_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("fs_mini_t", t.title, st_fg)
+                v.text("fs_mini_a", t.artist, st_muted)
+            }
+        }
+        v.space()
+        v.row("fs_mini_mid", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.row("fs_m_prev", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                v.on_click(Msg.PrevTrack)
+                icon_prev(mut v, "fs_m_prev_ic", 15.0, c_fg())
+            }
+            v.row("fs_m_play", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
+                v.on_click(Msg.TogglePlay)
+                if s.playing {
+                    icon_pause(mut v, "fs_m_pause_ic", 15.0, c_fg())
+                } else {
+                    icon_play(mut v, "fs_m_play_ic", 15.0, c_fg())
+                }
+            }
+            v.row("fs_m_next", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                v.on_click(Msg.NextTrack)
+                icon_next(mut v, "fs_m_next_ic", 15.0, c_fg())
+            }
+            v.col("fs_m_el_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .End }) { mut v =>
+                v.text("fs_m_el", format_ms(s.elapsed_ms), st_time)
+            }
+            draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, s.accent.to_ui(1.0), true)
+            v.col("fs_m_tot_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .Start }) { mut v =>
+                v.text("fs_m_tot", format_ms(s.duration_ms), st_time)
+            }
+        }
+        v.space()
+        let liked = s.library.is_liked(t.id)
+        draw_like_btn(mut v, "fs_m_like", liked, s.accent, t, 32.0)
+    }
+}
+
+fn draw_fs_lyrics_stage(s: State, t: SavedTrack, covers: Covers, mut v: ui.View<Msg>) {
+    let st_msg = v.style(ui.Style { color: .Some(c_muted()), font: font_fs_artist() })
+    let st_follow = v.style(ui.Style {
+        bg: .Some(s.accent.surface_tint(c_surface(), 0.35))
+        hover_bg: .Some(s.accent.surface_tint(c_surface(), 0.50))
+        border_w: 1.0
+        border: .Some(s.accent.to_ui(0.95))
+        radius: 0.0
+        pad: ui.Insets.xy(14.0, 9.0)
+        color: .Some(c_fg())
+        font: font_bold()
+    })
+
+    let lyrics_h = std.f32.max(s.win_h - 128.0, 220.0)
+    let text_w = std.f32.clamp(s.win_w - 140.0, 320.0, 760.0)
+    let side_pad = std.f32.max((s.win_w - text_w) * 0.5, 24.0)
+
+    v.col("fs_ly_wrap", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        draw_fs_mini_player(s, t, covers, mut v)
+
+        if s.lyrics_loading {
+            v.stack("fs_ly_load", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("fs_ly_load_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("fs_ly_load_t", "Buscando letra...", st_msg)
+                }
+                v.on_input { move ev =>
+                    if ev.kind is .Wheel { dy, .. } {
+                        if dy < -10.0 { ui.Reply.Send(Msg.CloseFsLyrics) } else { ui.Reply.Pass }
+                    } else {
+                        ui.Reply.Pass
+                    }
+                }
+            }
+            return
+        }
+
+        match s.lyrics {
+            ytmusic.LyricsData.Instrumental => {
+                v.stack("fs_ly_inst", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("fs_ly_inst_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("fs_ly_inst_t", "Canción instrumental", st_msg)
+                    }
+                    v.on_input { move ev =>
+                        if ev.kind is .Wheel { dy, .. } {
+                            if dy < -10.0 { ui.Reply.Send(Msg.CloseFsLyrics) } else { ui.Reply.Pass }
+                        } else {
+                            ui.Reply.Pass
+                        }
+                    }
+                }
+            }
+            ytmusic.LyricsData.Empty => {
+                v.stack("fs_ly_empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("fs_ly_empty_c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("fs_ly_empty_t", "No se encontró letra para esta canción", st_msg)
+                    }
+                    v.on_input { move ev =>
+                        if ev.kind is .Wheel { dy, .. } {
+                            if dy < -10.0 { ui.Reply.Send(Msg.CloseFsLyrics) } else { ui.Reply.Pass }
+                        } else {
+                            ui.Reply.Pass
+                        }
+                    }
+                }
+            }
+            ytmusic.LyricsData.Synced { lines } => {
+                let texts: Vec<str> = []
+                for i in 0..lines.len() {
+                    texts.push(lines[i].text.clone())
+                }
+                let f = font_lyric_active()
+                let layout = lay_out_lyrics(mut v, texts, f, text_w - 28.0, 32.0, 18.0)
+                let n = lines.len()
+                let active_opt = ytmusic.active_lyric_index(lines, s.elapsed_ms)
+                let active_idx = if active_opt is .Some(a) { a } else { 0u64 }
+                let lead = lyrics_h * 0.30
+                let sung_y = if n > 0 { layout.tops[active_idx] } else { 0.0 }
+                let max_y = if n > 0 { layout.tops[n - 1] } else { 0.0 }
+                let target_y = if s.lyrics_off is .Some(x) { x } else { sung_y }
+                let glide = v.spring("fs_ly_y", target_y, motion.SETTLE)
+                let off = std.f32.clamp(if s.lyrics_off is .Some(x) { x } else { glide }, 0.0, max_y)
+
+                let first: u64 = 0
+                while first + 1 < n && lead + layout.tops[first + 1] - off <= 0.0 {
+                    first += 1
+                }
+                let end = first
+                while end < n && lead + layout.tops[end] - off < lyrics_h {
+                    end += 1
+                }
+                let count = n + 1
+                let from = if first == 0 { 0u64 } else { first + 1 }
+                let list_end = std.num.min(end + 1, count)
+                let list_first = std.num.min(from, list_end)
+                let top_px = if first == 0 { 0.0 - off } else { lead + layout.tops[first] - off }
+                let at = ui.ListAt {
+                    first: list_first
+                    end: list_end
+                    anchor: list_first
+                    top: top_px
+                    sticky: .None
+                    count: count
+                }
+
+                let st_row_active = v.style(ui.Style {
+                    bg: .Some(s.accent.surface_tint(c_bg(), 0.22))
+                    hover_bg: .Some(s.accent.surface_tint(c_surface_hover(), 0.28))
+                    radius: 0.0
+                    pad: ui.Insets.xy(14.0, 9.0)
+                })
+                let st_row_idle = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(c_surface_hover())
+                    radius: 0.0
+                    pad: ui.Insets.xy(14.0, 9.0)
+                })
+                let st_bar_on = v.style(ui.Style { bg: .Some(s.accent.to_ui(1.0)), radius: 0.0 })
+                let st_bar_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 0.0 })
+                let st_txt_active = v.style(ui.Style { color: .Some(c_fg()), font: f })
+                let st_txt_past = v.style(ui.Style { color: .Some(c_dim()), font: f })
+                let st_txt_next = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xC2BDB5, 1.0)), font: f })
+
+                v.stack("fs_ly_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.list("fs_ly_list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+                        for b in list_first..list_end {
+                            if b == 0 {
+                                v.spacer("ly_lead", .Fill, .Fixed { pt: lead })
+                            } else {
+                                let i = b - 1
+                                let is_cur = active_opt == .Some(i)
+                                let is_past = active_opt is .Some(a) && i < a
+                                let row_h = layout.tops[i + 1] - layout.tops[i]
+                                let row_st = if is_cur { st_row_active } else { st_row_idle }
+                                let txt_st = if is_cur { st_txt_active } else if is_past { st_txt_past } else { st_txt_next }
+                                let bar_st = if is_cur { st_bar_on } else { st_bar_off }
+                                v.row_at("ly_r", i, ui.Box {
+                                    w: .Fill
+                                    h: .Fixed { pt: row_h }
+                                    pad: ui.Insets.xy(side_pad, 0.0)
+                                    align: .Center
+                                }) { mut v =>
+                                    v.row("ly_in", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+                                        v.on_click(Msg.SeekMs { target_ms: lines[i].time_ms })
+                                        v.rect("ly_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar_st })
+                                        v.col("ly_tx", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                            for k in 0..layout.rows[i].len() {
+                                                v.text("ly_t_$k", layout.rows[i][k], txt_st)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Wheel { dy, .. } => ui.Reply.Send(Msg.LyricsWheel { dy, cur_off: off, max_off: max_y })
+                            _ => ui.Reply.Pass
+                        }
+                    }
+                    if s.lyrics_off is .Some(_) {
+                        v.col("fs_follow_wrap", ui.Box {
+                            w: .Fill
+                            h: .Fill
+                            align: .End
+                            justify: .End
+                            pad: ui.Insets.all(24.0)
+                        }) { mut v =>
+                            v.button_box("fs_follow_btn", "● Volver a la línea actual", .Hug, .Hug, st_follow, Msg.LyricsFollow)
+                        }
+                    }
+                }
+            }
+            ytmusic.LyricsData.Plain { lines } => {
+                let f = font_lyric_plain()
+                let layout = lay_out_lyrics(mut v, lines, f, text_w - 24.0, 29.0, 14.0)
+                let n = lines.len()
+                let lead: f32 = 28.0
+                let max_y = if n > 0 { layout.tops[n - 1] } else { 0.0 }
+                let off = std.f32.clamp(if s.lyrics_off is .Some(x) { x } else { 0.0 }, 0.0, max_y)
+
+                let first: u64 = 0
+                while first + 1 < n && lead + layout.tops[first + 1] - off <= 0.0 {
+                    first += 1
+                }
+                let end = first
+                while end < n && lead + layout.tops[end] - off < lyrics_h {
+                    end += 1
+                }
+                let count = n + 1
+                let from = if first == 0 { 0u64 } else { first + 1 }
+                let list_end = std.num.min(end + 1, count)
+                let list_first = std.num.min(from, list_end)
+                let top_px = if first == 0 { 0.0 - off } else { lead + layout.tops[first] - off }
+                let at = ui.ListAt {
+                    first: list_first
+                    end: list_end
+                    anchor: list_first
+                    top: top_px
+                    sticky: .None
+                    count: count
+                }
+                let st_plain = v.style(ui.Style { color: .Some(c_bone()), font: f })
+
+                v.stack("fs_pl_stack", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.list("fs_pl_list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+                        for b in list_first..list_end {
+                            if b == 0 {
+                                v.spacer("pl_lead", .Fill, .Fixed { pt: lead })
+                            } else {
+                                let i = b - 1
+                                let row_h = layout.tops[i + 1] - layout.tops[i]
+                                v.col_at("pl_r", i, ui.Box {
+                                    w: .Fill
+                                    h: .Fixed { pt: row_h }
+                                    pad: ui.Insets.xy(side_pad + 14.0, 0.0)
+                                    justify: .Center
+                                }) { mut v =>
+                                    for k in 0..layout.rows[i].len() {
+                                        v.text("pl_t_$k", layout.rows[i][k], st_plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Wheel { dy, .. } => ui.Reply.Send(Msg.LyricsWheel { dy, cur_off: off, max_off: max_y })
+                            _ => ui.Reply.Pass
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_fullscreen_player(s: State, covers: Covers, mut v: ui.View<Msg>) {
+    let .Some(t) = s.now_playing else { return }
+    let st_bg = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: s.accent.surface_tint(c_bg(), 0.24)
+            to: c_bg()
+            vertical: true
+        })
+        radius: 0.0
+    })
+
+    v.col("fs_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_bg }) { mut v =>
+        draw_fs_header(s, mut v)
+        if s.fs_show_lyrics {
+            draw_fs_lyrics_stage(s, t, covers, mut v)
+        } else {
+            draw_fs_hero(s, t, covers, mut v)
+        }
+    }
+}
