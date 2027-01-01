@@ -517,7 +517,15 @@ fn queue_visible_covers(s: State, mut covers: Covers, req_ch: std.sync.Channel<s
                 covers.queue_missing(s.library.liked[i].thumb_url, req_ch)
             }
         }
-        Page.Playlists => {}
+        Page.Playlists => {
+            for i in 0..s.library.playlists.len() {
+                let pl = s.library.playlists[i]
+                let n = if pl.tracks.len() < 4 { pl.tracks.len() } else { 4 }
+                for j in 0..n {
+                    covers.queue_missing(pl.tracks[j].thumb_url, req_ch)
+                }
+            }
+        }
         Page.Playlist { index } => {
             if index < s.library.playlists.len() {
                 let pl = s.library.playlists[index]

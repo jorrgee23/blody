@@ -46,14 +46,14 @@ fn clamp_u8(v: f64) -> u8 {
     }
 }
 
-/// Slightly desaturates an RGB color (24% toward perceived gray) and darkens it
+/// Slightly desaturates an RGB color (10% toward perceived gray) and darkens it
 /// until white text (#FFFFFF) achieves WCAG contrast >= 4.5:1.
 pub fn refine_for_white_text(raw: ThemeColor) -> ThemeColor {
     let rf = raw.r.to_f64()
     let gf = raw.g.to_f64()
     let bf = raw.b.to_f64()
     let gray = 0.299 * rf + 0.587 * gf + 0.114 * bf
-    let desat = 0.24
+    let desat = 0.10
     let dr = rf + (gray - rf) * desat
     let dg = gf + (gray - gf) * desat
     let db = bf + (gray - bf) * desat
@@ -156,4 +156,23 @@ pub fn ThemeColor.to_ui(c: ThemeColor, alpha: f32 = 1.0) -> ui.Color {
 
 pub fn ThemeColor.surface_tint(c: ThemeColor, base: ui.Color, alpha: f32) -> ui.Color {
     ui.Color.over_srgb(base, ui.Color.srgb(c.r, c.g, c.b, 1.0), alpha)
+}
+
+/// Returns a subtle lifted tint for the progress bar if the extracted color has
+/// good luminosity and chroma; otherwise falls back to Warm Bone (#D8D2C8) so
+/// the bar stays crisp and legible against dark tracks (#28272F).
+pub fn ThemeColor.progress_color(c: ThemeColor) -> ui.Color {
+    let lum = relative_luminance(c)
+    let mx = if c.r >= c.g && c.r >= c.b { c.r } else if c.g >= c.b { c.g } else { c.b }
+    let mn = if c.r <= c.g && c.r <= c.b { c.r } else if c.g <= c.b { c.g } else { c.b }
+    let spread = mx - mn
+    if lum >= 0.12 && spread >= 24u8 && mx > 0u8 {
+        let scale: f64 = if mx.to_f64() < 210.0 { 210.0 / mx.to_f64() } else { 1.0 }
+        let rr = clamp_u8(c.r.to_f64() * scale)
+        let gg = clamp_u8(c.g.to_f64() * scale)
+        let bb = clamp_u8(c.b.to_f64() * scale)
+        ui.Color.srgb(rr, gg, bb, 1.0)
+    } else {
+        ui.Color.from_rgb(0xD8D2C8, 1.0)
+    }
 }

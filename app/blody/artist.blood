@@ -5,13 +5,12 @@ pub fn draw_search_artist_card(s: State, artist: SavedArtist, covers: Covers, fa
     let art_col = if covers.get_color(artist.thumb_url) is .Some(c) { c } else { fallback_accent }
     let st_card = v.style(ui.Style {
         gradient: .Some(ui.Gradient {
-            from: art_col.surface_tint(c_surface(), 0.28)
+            from: art_col.surface_tint(c_surface(), 0.20)
             to: c_surface()
             vertical: false
         })
-        hover_bg: .Some(art_col.surface_tint(c_surface_hover(), 0.34))
-        border_w: 1.0
-        border: .Some(art_col.to_ui(0.75))
+        hover_bg: .Some(art_col.surface_tint(c_surface_hover(), 0.26))
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.all(14.0)
         animate: true
@@ -21,12 +20,11 @@ pub fn draw_search_artist_card(s: State, artist: SavedArtist, covers: Covers, fa
     let st_name = v.style(ui.Style { color: .Some(c_fg()), font: ui.Font { size_pt: 20.0, face: ui.FACE_BOLD, explicit_face: true } })
     let st_sub = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
     let st_cta = v.style(ui.Style {
-        bg: .Some(art_col.to_ui(0.95))
-        border_w: 1.0
-        border: .Some(art_col.to_ui(1.0))
+        bg: .Some(c_bone())
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.xy(14.0, 8.0)
-        color: .Some(c_fg())
+        color: .Some(c_obsidian())
         font: font_bold()
     })
 
@@ -50,7 +48,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
     let prof = if s.artist_profile is .Some(p) { p } else { artist }
     let st_hdr = v.style(ui.Style {
         gradient: .Some(ui.Gradient {
-            from: accent.surface_tint(c_bg(), 0.30)
+            from: accent.surface_tint(c_bg(), 0.24)
             to: c_bg()
             vertical: true
         })
@@ -59,8 +57,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
     })
     let st_frame = v.style(ui.Style {
         bg: .Some(c_surface())
-        border_w: 1.0
-        border: .Some(accent.to_ui(0.75))
+        border_w: 0.0
         radius: 0.0
         clip_children: true
     })
@@ -70,37 +67,29 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
     let st_dim = v.style(ui.Style { color: .Some(c_dim()), font: font_small() })
     let st_alb_card = v.style(ui.Style {
         bg: .Some(c_surface())
-        border_w: 1.0
-        border: .Some(c_border())
+        border_w: 0.0
         radius: 0.0
     })
     let st_alb_hdr = v.style(ui.Style {
-        gradient: .Some(ui.Gradient {
-            from: accent.surface_tint(c_surface(), 0.18)
-            to: c_surface()
-            vertical: false
-        })
-        border_w: 1.0
-        border: .Some(c_border())
+        bg: .Some(c_surface_hover())
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.all(14.0)
     })
     let st_alb_t = v.style(ui.Style { color: .Some(c_fg()), font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD, explicit_face: true } })
     let st_tr = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(c_surface_hover())
-        border_w: 1.0
-        border: .Some(ui.Color.clear())
+        hover_bg: .Some(c_row_hover())
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.xy(14.0, 9.0)
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
     let st_tr_on = v.style(ui.Style {
-        bg: .Some(accent.surface_tint(c_surface(), 0.24))
+        bg: .Some(c_surface_hover())
         hover_bg: .Some(c_surface_hover())
-        border_w: 1.0
-        border: .Some(accent.to_ui(0.85))
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.xy(14.0, 9.0)
         animate: true
@@ -108,7 +97,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
     })
     let st_tr_t = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
     let st_num = v.style(ui.Style { color: .Some(c_dim()), font: font_mono() })
-    let st_num_on = v.style(ui.Style { color: .Some(accent.to_ui(1.0)), font: font_mono() })
+    let st_num_on = v.style(ui.Style { color: .Some(c_crimson_bright()), font: font_mono() })
 
     v.col("ar_page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         // Artist Hero Header tinted by profile photo color
@@ -202,7 +191,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                 }
             }
         } else if !s.artist_top_tracks.is_empty() {
-            draw_track_grid(s, accent, covers, mut v, "ar_top", s.artist_top_tracks)
+            draw_track_table(s, accent, covers, mut v, "ar_top", s.artist_top_tracks)
         } else {
             v.col("ar_empty", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(24.0) }) { mut v =>
                 v.text("ar_empty_t", "No se encontraron álbumes para este artista.", st_muted)

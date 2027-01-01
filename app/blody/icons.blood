@@ -195,3 +195,29 @@ pub fn icon_win_close(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color)
         c.line(pt(s * 0.78, s * 0.22), pt(s * 0.22, s * 0.78), st)
     }
 }
+
+/// Crisp centered Lyrics icon (three horizontal text bars of varying length).
+pub fn icon_lyrics(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        fill_rect_tri(mut c, s * 0.16, s * 0.23, s * 0.84, s * 0.33, color)
+        fill_rect_tri(mut c, s * 0.16, s * 0.45, s * 0.68, s * 0.55, color)
+        fill_rect_tri(mut c, s * 0.16, s * 0.67, s * 0.52, s * 0.77, color)
+    }
+}
+
+/// Crisp centered Fullscreen expand icon (diagonal corner brackets).
+pub fn icon_expand(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: 0u32 }
+        // Top-right corner + stem
+        c.line(pt(s * 0.54, s * 0.18), pt(s * 0.82, s * 0.18), st)
+        c.line(pt(s * 0.82, s * 0.18), pt(s * 0.82, s * 0.46), st)
+        c.line(pt(s * 0.82, s * 0.18), pt(s * 0.54, s * 0.46), st)
+        // Bottom-left corner + stem
+        c.line(pt(s * 0.18, s * 0.54), pt(s * 0.18, s * 0.82), st)
+        c.line(pt(s * 0.18, s * 0.82), pt(s * 0.46, s * 0.82), st)
+        c.line(pt(s * 0.18, s * 0.82), pt(s * 0.46, s * 0.54), st)
+    }
+}

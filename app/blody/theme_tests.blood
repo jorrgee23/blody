@@ -17,3 +17,16 @@ test "extract_dominant_color picks vibrant region over dark background" {
     assert(c.b > c.r)
     assert(contrast_with_white(c) >= 4.5)
 }
+
+test "progress_color lifts vibrant colors and falls back to warm bone for dark ones" {
+    let dark = ThemeColor { r: 24, g: 12, b: 14 }
+    let bone = ui.Color.from_rgb(0xD8D2C8, 1.0)
+    assert(dark.progress_color() == bone)
+
+    let neutral = ThemeColor { r: 120, g: 120, b: 120 }
+    assert(neutral.progress_color() == bone)
+
+    let vibrant = ThemeColor { r: 40, g: 140, b: 170 }
+    let lifted = vibrant.progress_color()
+    assert(lifted != bone)
+}

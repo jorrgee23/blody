@@ -64,8 +64,7 @@ fn lay_out_lyrics(mut v: ui.View<Msg>, texts: [str], font: ui.Font, max_w: f32, 
 fn draw_fs_header(s: State, accent: ThemeColor, mut v: ui.View<Msg>) {
     let st_hdr = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
-        border_w: 1.0
-        border: .Some(c_border())
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets { left: 20.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
     })
@@ -87,8 +86,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
     let st_side_btn = v.style(ui.Style {
         bg: .Some(c_surface())
         hover_bg: .Some(c_surface_hover())
-        border_w: 1.0
-        border: .Some(c_border())
+        border_w: 0.0
         radius: 0.0
         animate: true
         transition: .Curve(motion.SWIFT.enter)
@@ -96,26 +94,23 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
     let st_icon_btn = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(c_surface_hover())
-        border_w: 1.0
-        border: .Some(ui.Color.clear())
+        border_w: 0.0
         radius: 0.0
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
     let st_icon_btn_on = v.style(ui.Style {
-        bg: .Some(accent.surface_tint(c_surface(), 0.28))
+        bg: .Some(c_surface_hover())
         hover_bg: .Some(c_surface_hover())
-        border_w: 1.0
-        border: .Some(accent.to_ui(0.9))
+        border_w: 0.0
         radius: 0.0
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
     let st_play_btn = v.style(ui.Style {
-        bg: .Some(accent.to_ui(1.0))
-        hover_bg: .Some(accent.surface_tint(c_fg(), 0.14))
-        border_w: 1.0
-        border: .Some(accent.to_ui(1.0))
+        bg: .Some(c_soft_white())
+        hover_bg: .Some(c_bone())
+        border_w: 0.0
         radius: 0.0
         animate: true
         transition: .Curve(motion.SWIFT.enter)
@@ -123,8 +118,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
     let cov_scale = std.f32.clamp(v.spring("fs_cov_scale", if s.playing { 1.0 } else { 0.92 }, motion.POP), 0.85, 1.08)
     let st_cov_frame = v.style(ui.Style {
         bg: .Some(c_surface())
-        border_w: 1.0
-        border: .Some(accent.to_ui(0.55))
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.all(0.0)
         clip_children: true
@@ -136,8 +130,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
     let st_cue = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(c_surface_hover())
-        border_w: 1.0
-        border: .Some(c_border())
+        border_w: 0.0
         radius: 0.0
         color: .Some(c_muted())
         font: font_small()
@@ -187,7 +180,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                     v.col("fs_t_el_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .End }) { mut v =>
                         v.text("fs_t_el", format_ms(s.elapsed_ms), st_time)
                     }
-                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, accent.to_ui(1.0), true)
+                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, accent.progress_color(), true)
                     v.col("fs_t_tot_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .Start }) { mut v =>
                         v.text("fs_t_tot", format_ms(s.duration_ms), st_time)
                     }
@@ -197,29 +190,29 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                 v.row("fs_ctrl_row", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
                     v.row("fs_shuf", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.shuffle { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleShuffle)
-                        icon_shuffle(mut v, "fs_shuf_ic", 18.0, if s.shuffle { c_fg() } else { c_muted() })
+                        icon_shuffle(mut v, "fs_shuf_ic", 18.0, if s.shuffle { c_crimson_bright() } else { c_muted() })
                     }
-                    v.row("fs_play", ui.Box { w: .Fixed { pt: 54.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
+                    v.row("fs_play", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
                         v.on_click(Msg.TogglePlay)
                         if s.playing {
-                            icon_pause(mut v, "fs_pause_ic", 20.0, c_fg())
+                            icon_pause(mut v, "fs_pause_ic", 22.0, c_obsidian())
                         } else {
-                            icon_play(mut v, "fs_play_ic", 20.0, c_fg())
+                            icon_play(mut v, "fs_play_ic", 22.0, c_obsidian())
                         }
                     }
                     v.row("fs_rep", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.repeat { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleRepeat)
-                        icon_repeat(mut v, "fs_rep_ic", 18.0, if s.repeat { c_fg() } else { c_muted() })
+                        icon_repeat(mut v, "fs_rep_ic", 18.0, if s.repeat { c_crimson_bright() } else { c_muted() })
                     }
                     let liked = s.library.is_liked(t.id)
                     draw_like_btn(mut v, "fs_like", liked, accent, t, 36.0)
                     let is_muted = s.muted || s.volume < 0.01
                     v.row("fs_mute", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleMute)
-                        icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_fg() } else { c_muted() }, is_muted)
+                        icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
                     }
                     let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
-                    draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, accent.to_ui(1.0), false)
+                    draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, c_bone(), false)
                 }
             }
             v.on_input { move ev =>
@@ -257,12 +250,12 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
 
 fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) {
     let st_mini = v.style(ui.Style {
-        bg: .Some(accent.surface_tint(c_surface(), 0.22))
-        border_w: 1.0
-        border: .Some(c_border())
+        bg: .Some(c_surface())
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.xy(24.0, 10.0)
     })
+    let st_sep = v.style(ui.Style { bg: .Some(c_hairline()), radius: 0.0 })
     let st_back = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(c_surface_hover())
@@ -279,10 +272,9 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
         transition: .Curve(motion.SWIFT.enter)
     })
     let st_play_btn = v.style(ui.Style {
-        bg: .Some(accent.to_ui(1.0))
-        hover_bg: .Some(accent.surface_tint(c_fg(), 0.14))
-        border_w: 1.0
-        border: .Some(accent.to_ui(1.0))
+        bg: .Some(c_soft_white())
+        hover_bg: .Some(c_bone())
+        border_w: 0.0
         radius: 0.0
         animate: true
         transition: .Curve(motion.SWIFT.enter)
@@ -299,57 +291,59 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
     }
     let progress_ratio = std.f32.clamp(v.spring("fs_m_prog_r", raw_ratio, motion.INSTANT), 0.0, 1.0)
 
-    v.row("fs_mini", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, gap: 16.0, align: .Center, style: st_mini }) { mut v =>
-        v.row("fs_mini_left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug, gap: 12.0, align: .Center, style: st_back }) { mut v =>
-            v.on_click(Msg.CloseFsLyrics)
-            draw_cover(mut v, covers, "fs_mini_cov", t.thumb_url, 46.0)
-            v.col("fs_mini_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                v.text("fs_mini_t", t.title, st_fg)
-                v.text("fs_mini_a", t.artist, st_muted)
-            }
-        }
-        v.space()
-        v.row("fs_mini_mid", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            v.row("fs_m_prev", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
-                v.on_click(Msg.PrevTrack)
-                icon_prev(mut v, "fs_m_prev_ic", 15.0, c_fg())
-            }
-            v.row("fs_m_play", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
-                v.on_click(Msg.TogglePlay)
-                if s.playing {
-                    icon_pause(mut v, "fs_m_pause_ic", 15.0, c_fg())
-                } else {
-                    icon_play(mut v, "fs_m_play_ic", 15.0, c_fg())
+    v.col("fs_mini_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("fs_mini", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, gap: 16.0, align: .Center, style: st_mini }) { mut v =>
+            v.row("fs_mini_left", ui.Box { w: .Fixed { pt: 280.0 }, h: .Hug, gap: 12.0, align: .Center, style: st_back }) { mut v =>
+                v.on_click(Msg.CloseFsLyrics)
+                draw_cover(mut v, covers, "fs_mini_cov", t.thumb_url, 46.0)
+                v.col("fs_mini_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("fs_mini_t", t.title, st_fg)
+                    v.text("fs_mini_a", t.artist, st_muted)
                 }
             }
-            v.row("fs_m_next", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
-                v.on_click(Msg.NextTrack)
-                icon_next(mut v, "fs_m_next_ic", 15.0, c_fg())
+            v.space()
+            v.row("fs_mini_mid", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.row("fs_m_prev", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                    v.on_click(Msg.PrevTrack)
+                    icon_prev(mut v, "fs_m_prev_ic", 15.0, c_fg())
+                }
+                v.row("fs_m_play", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
+                    v.on_click(Msg.TogglePlay)
+                    if s.playing {
+                        icon_pause(mut v, "fs_m_pause_ic", 17.0, c_obsidian())
+                    } else {
+                        icon_play(mut v, "fs_m_play_ic", 17.0, c_obsidian())
+                    }
+                }
+                v.row("fs_m_next", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                    v.on_click(Msg.NextTrack)
+                    icon_next(mut v, "fs_m_next_ic", 15.0, c_fg())
+                }
+                v.col("fs_m_el_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .End }) { mut v =>
+                    v.text("fs_m_el", format_ms(s.elapsed_ms), st_time)
+                }
+                draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, accent.progress_color(), true)
+                v.col("fs_m_tot_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .Start }) { mut v =>
+                    v.text("fs_m_tot", format_ms(s.duration_ms), st_time)
+                }
             }
-            v.col("fs_m_el_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .End }) { mut v =>
-                v.text("fs_m_el", format_ms(s.elapsed_ms), st_time)
-            }
-            draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, accent.to_ui(1.0), true)
-            v.col("fs_m_tot_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .Start }) { mut v =>
-                v.text("fs_m_tot", format_ms(s.duration_ms), st_time)
-            }
+            v.space()
+            let liked = s.library.is_liked(t.id)
+            draw_like_btn(mut v, "fs_m_like", liked, accent, t, 32.0)
         }
-        v.space()
-        let liked = s.library.is_liked(t.id)
-        draw_like_btn(mut v, "fs_m_like", liked, accent, t, 32.0)
+        v.rect("fs_mini_sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
     }
 }
 
 fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) {
     let st_msg = v.style(ui.Style { color: .Some(c_muted()), font: font_fs_artist() })
     let st_follow = v.style(ui.Style {
-        bg: .Some(accent.surface_tint(c_surface(), 0.35))
-        hover_bg: .Some(accent.surface_tint(c_surface(), 0.50))
-        border_w: 1.0
-        border: .Some(accent.to_ui(0.95))
+        bg: .Some(c_bone())
+        hover_bg: .Some(c_soft_white())
+        border_w: 0.0
         radius: 0.0
         pad: ui.Insets.xy(14.0, 9.0)
-        color: .Some(c_fg())
+        color: .Some(c_obsidian())
         font: font_bold()
         animate: true
         transition: .Curve(motion.SWIFT.enter)
@@ -447,8 +441,8 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                 }
 
                 let st_row_active = v.style(ui.Style {
-                    bg: .Some(accent.surface_tint(c_bg(), 0.22))
-                    hover_bg: .Some(accent.surface_tint(c_surface_hover(), 0.28))
+                    bg: .Some(accent.surface_tint(c_bg(), 0.18))
+                    hover_bg: .Some(accent.surface_tint(c_surface_hover(), 0.24))
                     radius: 0.0
                     pad: ui.Insets.xy(14.0, 9.0)
                     animate: true
@@ -462,7 +456,7 @@ fn draw_fs_lyrics_stage(s: State, t: SavedTrack, accent: ThemeColor, covers: Cov
                     animate: true
                     transition: .Curve(motion.SWIFT.enter)
                 })
-                let st_bar_on = v.style(ui.Style { bg: .Some(accent.to_ui(1.0)), radius: 0.0 })
+                let st_bar_on = v.style(ui.Style { bg: .Some(accent.progress_color()), radius: 0.0 })
                 let st_bar_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 0.0 })
                 let st_txt_active = v.style(ui.Style { color: .Some(c_fg()), font: f })
                 let st_txt_past = v.style(ui.Style { color: .Some(c_dim()), font: f })
