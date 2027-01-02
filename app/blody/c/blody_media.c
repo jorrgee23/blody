@@ -406,6 +406,8 @@ static BlSmtc2 *g_smtc2 = NULL;
 static BlUpdater *g_updater = NULL;
 static BlUriFactory *g_uri_factory = NULL;
 static BlStreamRefStatics *g_stream_statics = NULL;
+static HMODULE g_combase = NULL;
+static void (STDMETHODCALLTYPE *g_ro_uninit)(void) = NULL;
 static FnRoActivateInstance g_ro_activate = NULL;
 static FnWinCreateStr g_win_create_str = NULL;
 static FnWinDeleteStr g_win_delete_str = NULL;
@@ -514,12 +516,19 @@ static void apply_smtc_update(void) {
 static void init_smtc_for_hwnd(HWND hwnd) {
     HMODULE combase = LoadLibraryA("combase.dll");
     if (!combase) return;
+    g_combase = combase;
     FnRoInit ro_init = (FnRoInit)GetProcAddress(combase, "RoInitialize");
+    g_ro_uninit = (void (STDMETHODCALLTYPE *)(void))GetProcAddress(combase, "RoUninitialize");
     FnRoGetActFactory ro_factory = (FnRoGetActFactory)GetProcAddress(combase, "RoGetActivationFactory");
     g_ro_activate = (FnRoActivateInstance)GetProcAddress(combase, "RoActivateInstance");
     g_win_create_str = (FnWinCreateStr)GetProcAddress(combase, "WindowsCreateString");
     g_win_delete_str = (FnWinDeleteStr)GetProcAddress(combase, "WindowsDeleteString");
-    if (!ro_init || !ro_factory || !g_win_create_str || !g_win_delete_str) return;
+    if (!ro_init || !ro_factory || !g_win_create_str || !g_win_delete_str) {
+        g_ro_uninit = NULL;
+        FreeLibrary(g_combase);
+        g_combase = NULL;
+        return;
+    }
     ro_init(1); /* RO_INIT_MULTITHREADED */
 
     BlHSTRING cls = NULL;
@@ -635,6 +644,14 @@ static DWORD WINAPI media_thread_fn(LPVOID arg) {
         g_smtc->lpVtbl->Release(g_smtc);
         g_smtc = NULL;
     }
+    if (g_ro_uninit) {
+        g_ro_uninit();
+        g_ro_uninit = NULL;
+    }
+    if (g_combase) {
+        FreeLibrary(g_combase);
+        g_combase = NULL;
+    }
     if (g_hwnd) {
         UnregisterHotKey(g_hwnd, HK_PLAYPAUSE);
         UnregisterHotKey(g_hwnd, HK_NEXT);
@@ -665,6 +682,10 @@ void blody_media_shutdown(void) {
         WaitForSingleObject(g_thread, 1500);
         CloseHandle(g_thread);
         g_thread = NULL;
+    }
+    if (g_lock_init) {
+        DeleteCriticalSection(&g_lock);
+        g_lock_init = 0;
     }
 }
 
@@ -808,6 +829,8 @@ typedef struct DbusApi {
     DBusConnection *(*bus_get)(int, DBusError *);
     int (*bus_request_name)(DBusConnection *, const char *, unsigned int, DBusError *);
     dbus_bool_t (*register_object_path)(DBusConnection *, const char *, const DBusObjectPathVTable *, void *);
+    dbus_bool_t (*unregister_object_path)(DBusConnection *, const char *);
+    void (*conn_unref)(DBusConnection *);
     dbus_bool_t (*read_write_dispatch)(DBusConnection *, int);
     dbus_bool_t (*send)(DBusConnection *, DBusMessage *, uint32_t *);
     void (*flush)(DBusConnection *);
@@ -892,6 +915,8 @@ static int load_dbus(void) {
     LOAD_SYM(bus_get, "dbus_bus_get");
     LOAD_SYM(bus_request_name, "dbus_bus_request_name");
     LOAD_SYM(register_object_path, "dbus_connection_register_object_path");
+    g_db.unregister_object_path = dlsym(g_db.lib, "dbus_connection_unregister_object_path");
+    g_db.conn_unref = dlsym(g_db.lib, "dbus_connection_unref");
     LOAD_SYM(read_write_dispatch, "dbus_connection_read_write_dispatch");
     LOAD_SYM(send, "dbus_connection_send");
     LOAD_SYM(flush, "dbus_connection_flush");
@@ -1247,6 +1272,12 @@ static void *mpris_thread_fn(void *arg) {
         if (seeked) emit_seeked(conn, seek_us);
         g_db.read_write_dispatch(conn, 400);
     }
+    if (g_db.unregister_object_path) {
+        g_db.unregister_object_path(conn, "/org/mpris/MediaPlayer2");
+    }
+    if (g_db.conn_unref) {
+        g_db.conn_unref(conn);
+    }
     return NULL;
 }
 
@@ -1259,6 +1290,10 @@ uint64_t blody_media_init(void) {
     if (pthread_create(&g_thread, NULL, mpris_thread_fn, NULL) != 0) {
         pthread_mutex_lock(&g_lock);
         g_running = 0;
+        if (g_db.lib) {
+            dlclose(g_db.lib);
+            g_db.lib = NULL;
+        }
         pthread_mutex_unlock(&g_lock);
         return 0u;
     }
@@ -1273,6 +1308,12 @@ void blody_media_shutdown(void) {
     if (was_running) {
         pthread_join(g_thread, NULL);
     }
+    pthread_mutex_lock(&g_lock);
+    if (g_db.lib) {
+        dlclose(g_db.lib);
+        g_db.lib = NULL;
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 void blody_media_update(

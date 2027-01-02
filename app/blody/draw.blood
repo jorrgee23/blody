@@ -1653,6 +1653,83 @@ fn draw_track_menu_overlay(s: State, covers: Covers, accent: ThemeColor, mut v: 
     }
 }
 
+pub fn attach_tooltip(s: State, text: str, mut v: ui.View<Msg>) {
+    let pend = s.tooltip_pending.clone()
+    let lbl = text.clone()
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev =>
+        match ev.kind {
+            .Move => {
+                if pend != lbl {
+                    ui.Reply.Send(Msg.TooltipHoverEnter {
+                        text: lbl.clone()
+                        x: ev.rect.x + ev.rect.w * 0.5
+                        y: ev.rect.y
+                    })
+                } else {
+                    ui.Reply.Pass
+                }
+            }
+            .Leave => {
+                if pend == lbl {
+                    ui.Reply.Send(Msg.TooltipHoverLeave)
+                } else {
+                    ui.Reply.Pass
+                }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+fn draw_tooltip_overlay(s: State, mut v: ui.View<Msg>) {
+    if s.tooltip_text.is_empty() {
+        return
+    }
+    let text_w = v.measure_text(s.tooltip_text, font_small())
+    let tip_w = text_w + 18.0
+    let tip_h: f32 = 28.0
+    let px = std.f32.clamp(s.tooltip_x - tip_w * 0.5, 8.0, std.f32.max(8.0, s.win_w - tip_w - 8.0))
+    let py = if s.tooltip_y - tip_h - 8.0 >= 8.0 {
+        s.tooltip_y - tip_h - 8.0
+    } else {
+        s.tooltip_y + 38.0
+    }
+    let st_wrap = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        overlay: true
+        blocks_input: false
+        radius: 0.0
+    })
+    let st_box = v.style(ui.Style {
+        bg: .Some(c_surface_hover())
+        border_w: 1.0
+        border: .Some(c_hairline())
+        radius: 0.0
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.48
+    })
+    let st_bar = v.style(ui.Style { bg: .Some(c_crimson_bright()), radius: 0.0 })
+    let st_txt = v.style(ui.Style { color: .Some(c_fg()), font: font_small() })
+
+    v.col("tip_wrap", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Start
+        justify: .Start
+        pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0, specified: true }
+        style: st_wrap
+    }) { mut v =>
+        v.decorative()
+        v.col("tip_box", ui.Box { w: .Fixed { pt: tip_w }, h: .Fixed { pt: tip_h }, gap: 0.0, style: st_box }) { mut v =>
+            v.row("tip_in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("tip_t", s.tooltip_text, st_txt)
+            }
+            v.rect("tip_bar", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st_bar })
+        }
+    }
+}
+
 fn draw_toast_overlay(s: State, toast_t: f32, mut v: ui.View<Msg>) {
     let t = std.f32.clamp(toast_t, 0.0, 1.0)
     let txt = if !s.toast_text.is_empty() { s.toast_text } else { s.last_toast_text }
@@ -1752,7 +1829,7 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
         std.f32.clamp(v.spring("bar_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
     }
     // Compute exact available center progress line width from live window width
-    let raw_bar_w = s.win_w - 40.0 - 300.0 - 268.0 - 36.0 - 112.0
+    let raw_bar_w = s.win_w - 40.0 - 356.0 - 268.0 - 36.0 - 112.0
     let bar_w = if raw_bar_w < 140.0 { 140.0 } else { raw_bar_w }
 
     v.col("player_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
@@ -1784,9 +1861,9 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                 animate: true
                 transition: .Curve(motion.SWIFT.enter)
             })
-            v.row("now_left", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            v.row("now_left", ui.Box { w: .Fixed { pt: 356.0 }, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
                 if s.now_playing is .Some(t) {
-                    v.row("np_open", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st_np_open }) { mut v =>
+                    v.row("np_open", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_np_open }) { mut v =>
                         v.on_click(Msg.OpenFullscreenPlayer)
                         draw_cover(mut v, covers, "np_cov", t.thumb_url, 56.0)
                         v.col("now_info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
@@ -1795,7 +1872,24 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                         }
                     }
                     let liked = s.library.is_liked_track(t)
-                    draw_like_btn(mut v, "np_like", liked, accent, t, 32.0)
+                    draw_like_btn(mut v, "np_like", liked, accent, t, 30.0)
+                    attach_tooltip(s, if liked { "Quitar me gusta" } else { "Darle me gusta" }, mut v)
+                    v.row("np_add_pl", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
+                        v.on_click(Msg.OpenTrackMenu { track: t.clone() })
+                        icon_playlist_add(mut v, "np_add_pl_ic", 15.0, c_muted())
+                    }
+                    attach_tooltip(s, "Añadir a una lista", mut v)
+                    let in_q = s.is_in_up_next(t)
+                    v.row("np_add_q", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: if in_q { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
+                        if in_q {
+                            v.on_click(Msg.RemoveTrackFromQueue { track: t.clone() })
+                            icon_queue_remove(mut v, "np_add_q_ic", 15.0, c_crimson_bright())
+                        } else {
+                            v.on_click(Msg.AddToQueue { track: t.clone() })
+                            icon_queue(mut v, "np_add_q_ic", 15.0, c_muted())
+                        }
+                    }
+                    attach_tooltip(s, if in_q { "Quitar de la cola" } else { "Añadir a la cola" }, mut v)
                 } else {
                     draw_cover(mut v, covers, "np_cov_idle", "", 56.0)
                     v.col("now_idle_col", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
@@ -1812,10 +1906,12 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                         v.on_click(Msg.ToggleShuffle)
                         icon_shuffle(mut v, "ic_shuf", 15.0, if s.shuffle { c_crimson_bright() } else { c_muted() })
                     }
+                    attach_tooltip(s, if s.shuffle { "Desactivar aleatorio" } else { "Aleatorio" }, mut v)
                     v.row("btn_prev", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                         v.on_click(Msg.PrevTrack)
                         icon_prev(mut v, "ic_prev", 16.0, c_fg())
                     }
+                    attach_tooltip(s, "Canción anterior", mut v)
                     v.row("btn_play", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
                         v.on_click(Msg.TogglePlay)
                         if s.playing {
@@ -1824,14 +1920,17 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                             icon_play(mut v, "ic_play", 20.0, c_obsidian())
                         }
                     }
+                    attach_tooltip(s, if s.playing { "Pausar" } else { "Reproducir" }, mut v)
                     v.row("btn_next", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                         v.on_click(Msg.NextTrack)
                         icon_next(mut v, "ic_next", 16.0, c_fg())
                     }
+                    attach_tooltip(s, "Siguiente canción", mut v)
                     v.row("btn_rep", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: if s.repeat { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleRepeat)
                         icon_repeat(mut v, "ic_rep", 15.0, if s.repeat { c_crimson_bright() } else { c_muted() })
                     }
+                    attach_tooltip(s, if s.repeat { "Desactivar repetir" } else { "Repetir" }, mut v)
                 }
                 v.row("prog_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
                     v.col("t_el_box", ui.Box { w: .Fixed { pt: 42.0 }, h: .Hug, align: .End }) { mut v =>
@@ -1851,20 +1950,24 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                     v.on_click(Msg.ToggleQueue)
                     icon_queue(mut v, "ic_queue", 15.0, if s.show_queue { c_crimson_bright() } else { c_muted() })
                 }
+                attach_tooltip(s, if s.show_queue { "Ocultar cola" } else { "Ver la cola" }, mut v)
                 v.row("btn_lyrics", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                     v.on_click(Msg.OpenFullscreenLyrics)
                     icon_lyrics(mut v, "ic_lyrics", 15.0, if has_np { c_muted() } else { c_dim() })
                 }
+                attach_tooltip(s, "Ver letra", mut v)
                 v.row("btn_fs", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                     v.on_click(Msg.OpenFullscreenPlayer)
                     icon_expand(mut v, "ic_fs", 14.0, if has_np { c_muted() } else { c_dim() })
                 }
+                attach_tooltip(s, "Pantalla completa", mut v)
                 let is_muted = s.muted || s.volume < 0.01
                 v.row("vol_wheel_grp", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                     v.row("btn_mute", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleMute)
                         icon_volume(mut v, "ic_vol", 16.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
                     }
+                    attach_tooltip(s, if is_muted { "Activar sonido" } else { "Silenciar" }, mut v)
                     let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
                     draw_continuous_slider(mut v, "vol_bar", 98.0, vol_ratio, 8.0, 3.0, c_bone(), false, false)
                     v.on_input { move ev =>
@@ -2038,6 +2141,9 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
         }
         if !s.toast_text.is_empty() || toast_t > 0.01 {
             draw_toast_overlay(s, toast_t, mut v)
+        }
+        if !s.tooltip_text.is_empty() {
+            draw_tooltip_overlay(s, mut v)
         }
     }
 }

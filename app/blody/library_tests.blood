@@ -556,3 +556,47 @@ test "TrackCrossfade enables crossfade playback while manual NextTrack cuts clea
     assert(s.pending_play_crossfade)
     assert(s.now_playing is .Some(np3) && np3.id == cur_id)
 }
+
+test "300ms hover tooltips fire on matching seq, ignore stale seq, and clear on action" {
+    let s = State {}
+    on(mut s, Msg.TooltipHoverEnter { text: "Ver la cola", x: 100.0, y: 700.0 }, mut ui.Cmds.new<Msg>())
+    let seq1 = s.tooltip_seq
+    assert(s.tooltip_text.is_empty())
+    assert(s.tooltip_pending == "Ver la cola")
+
+    on(mut s, Msg.TooltipFire { seq: seq1 - 1u64 }, mut ui.Cmds.new<Msg>())
+    assert(s.tooltip_text.is_empty())
+
+    on(mut s, Msg.TooltipFire { seq: seq1 }, mut ui.Cmds.new<Msg>())
+    assert(s.tooltip_text == "Ver la cola")
+
+    on(mut s, Msg.ToggleQueue, mut ui.Cmds.new<Msg>())
+    assert(s.tooltip_text.is_empty())
+    assert(s.tooltip_pending.is_empty())
+
+    on(mut s, Msg.TooltipHoverEnter { text: "Silenciar", x: 900.0, y: 700.0 }, mut ui.Cmds.new<Msg>())
+    let seq2 = s.tooltip_seq
+    on(mut s, Msg.TooltipHoverLeave, mut ui.Cmds.new<Msg>())
+    on(mut s, Msg.TooltipFire { seq: seq2 }, mut ui.Cmds.new<Msg>())
+    assert(s.tooltip_text.is_empty())
+}
+
+test "Covers.evict_if_full bounds GPU textures and protects current track cover" {
+    let c = Covers.new()
+    let col = ThemeColor.default_neutral()
+    c.put("https://img/keep", ui.ImageId { raw: 1u32 }, col)
+    c.put("https://img/old1", ui.ImageId { raw: 2u32 }, col)
+    c.put("https://img/new2", ui.ImageId { raw: 3u32 }, col)
+    assert(c.evict_if_full("https://img/keep", 3u64).is_none())
+
+    c.put("https://img/new3", ui.ImageId { raw: 4u32 }, col)
+    let ev = c.evict_if_full("https://img/keep", 3u64)
+    assert(ev is .Some(id) && id.raw == 2u32)
+    assert(c.get("https://img/keep").raw == 1u32)
+    assert(c.get("https://img/old1").is_none())
+    assert(c.order.len() == 3u64)
+
+    let all = c.take_all_ids()
+    assert(all.len() == 3u64)
+    assert(c.order.is_empty())
+}

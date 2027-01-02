@@ -8,10 +8,13 @@ pub struct CoverReady {
     pub color: ThemeColor
 }
 
+pub const MAX_GPU_COVERS: u64 = 128
+
 pub struct Covers {
     pub ids: Map<str, ui.ImageId> = Map.new()
     pub colors: Map<str, ThemeColor> = Map.new()
     pub requested: Set<str> = Set.new()
+    pub order: Vec<str> = []
 }
 
 pub fn Covers.new() -> Covers {
@@ -36,8 +39,61 @@ pub fn Covers.get_color(c: Covers, url: str) -> Option<ThemeColor> {
 }
 
 pub fn Covers.put(mut c: Covers, url: str, id: ui.ImageId, color: ThemeColor) {
+    let existed = c.ids.lookup(url).is_some()
     c.ids.insert(url.clone(), id)
     c.colors.insert(url.clone(), color)
+    if !existed {
+        c.order.push(url.clone())
+    }
+}
+
+/// Evicts the oldest uploaded cover texture when GPU cache exceeds `max_count`,
+/// preserving `keep_url` (e.g. currently playing cover). Returns evicted `ImageId` to release.
+pub fn Covers.evict_if_full(mut c: Covers, keep_url: str, max_count: u64 = MAX_GPU_COVERS) -> Option<ui.ImageId> {
+    if c.order.len() <= max_count {
+        return .None
+    }
+    let evict_idx: u64 = 0
+    let found = false
+    for i in 0..c.order.len() {
+        if c.order[i] != keep_url {
+            evict_idx = i
+            found = true
+            break
+        }
+    }
+    if !found {
+        return .None
+    }
+    let url = c.order[evict_idx].clone()
+    let next_order: Vec<str> = []
+    for i in 0..c.order.len() {
+        if i != evict_idx {
+            next_order.push(c.order[i].clone())
+        }
+    }
+    c.order = move next_order
+    let evicted = c.ids.lookup(url)
+    let _ = c.ids.remove(url)
+    let _ = c.colors.remove(url)
+    let _ = c.requested.remove(url)
+    evicted
+}
+
+pub fn Covers.take_all_ids(mut c: Covers) -> Vec<ui.ImageId> {
+    let out: Vec<ui.ImageId> = []
+    for i in 0..c.order.len() {
+        if c.ids.lookup(c.order[i]) is .Some(id) {
+            if id != ui.ImageId.none() {
+                out.push(id)
+            }
+        }
+    }
+    c.order = []
+    c.ids = Map.new()
+    c.colors = Map.new()
+    c.requested = Set.new()
+    out
 }
 
 pub fn Covers.queue_missing(mut c: Covers, url: str, ch: std.sync.Channel<str>) {

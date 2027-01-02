@@ -1048,11 +1048,17 @@ pub fn main() -> u8 {
                         uploaded = w.upload_image(cov.pixels, cov.w.to_u64(), cov.h.to_u64())
                     }
                     if uploaded != ui.ImageId.none() {
-                        let is_now = if state.now_playing is .Some(np) { np.thumb_url == cov.url } else { false }
+                        let keep_url = if state.now_playing is .Some(np) { np.thumb_url.clone() } else { "" }
+                        let is_now = !keep_url.is_empty() && keep_url == cov.url
                         let color = cov.color
                         covers.put(cov.url, uploaded, color)
                         if is_now {
                             state.accent = color
+                        }
+                        if covers.evict_if_full(keep_url) is .Some(old_id) {
+                            let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                                w.release_image(old_id)
+                            }
                         }
                         runner.invalidate(ui.app.MAIN)
                     }
@@ -1219,6 +1225,16 @@ pub fn main() -> u8 {
 
             sync_session_to_library(mut state)
             save_library(state.library)
+
+            let release_ids = covers.take_all_ids()
+            let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                for i in 0..release_ids.len() {
+                    w.release_image(release_ids[i])
+                }
+                if logo_id != ui.ImageId.none() {
+                    w.release_image(logo_id)
+                }
+            }
 
             let _ = search_ch.try_send(SearchJob.Quit)
             let _ = artist_ch.try_send(ArtistJob.Quit)

@@ -192,10 +192,12 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                         v.on_click(Msg.ToggleShuffle)
                         icon_shuffle(mut v, "fs_shuf_ic", 17.0, if s.shuffle { c_crimson_bright() } else { c_muted() })
                     }
+                    attach_tooltip(s, if s.shuffle { "Desactivar aleatorio" } else { "Aleatorio" }, mut v)
                     v.row("fs_prev", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                         v.on_click(Msg.PrevTrack)
                         icon_prev(mut v, "fs_prev_ic", 20.0, c_fg())
                     }
+                    attach_tooltip(s, "Canción anterior", mut v)
                     v.row("fs_play", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
                         v.on_click(Msg.TogglePlay)
                         if s.playing {
@@ -204,22 +206,27 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                             icon_play(mut v, "fs_play_ic", 22.0, c_obsidian())
                         }
                     }
+                    attach_tooltip(s, if s.playing { "Pausar" } else { "Reproducir" }, mut v)
                     v.row("fs_next", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                         v.on_click(Msg.NextTrack)
                         icon_next(mut v, "fs_next_ic", 20.0, c_fg())
                     }
+                    attach_tooltip(s, "Siguiente canción", mut v)
                     v.row("fs_rep", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: if s.repeat { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                         v.on_click(Msg.ToggleRepeat)
                         icon_repeat(mut v, "fs_rep_ic", 17.0, if s.repeat { c_crimson_bright() } else { c_muted() })
                     }
+                    attach_tooltip(s, if s.repeat { "Desactivar repetir" } else { "Repetir" }, mut v)
                     let liked = s.library.is_liked_track(t)
                     draw_like_btn(mut v, "fs_like", liked, accent, t, 36.0)
+                    attach_tooltip(s, if liked { "Quitar me gusta" } else { "Darle me gusta" }, mut v)
                     let is_muted = s.muted || s.volume < 0.01
                     v.row("fs_vol_grp", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                         v.row("fs_mute", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
                             v.on_click(Msg.ToggleMute)
                             icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
                         }
+                        attach_tooltip(s, if is_muted { "Activar sonido" } else { "Silenciar" }, mut v)
                         let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
                         draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, c_bone(), false, false)
                         v.on_input { move ev =>
@@ -332,6 +339,7 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
                     v.on_click(Msg.PrevTrack)
                     icon_prev(mut v, "fs_m_prev_ic", 15.0, c_fg())
                 }
+                attach_tooltip(s, "Canción anterior", mut v)
                 v.row("fs_m_play", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: st_play_btn }) { mut v =>
                     v.on_click(Msg.TogglePlay)
                     if s.playing {
@@ -340,10 +348,12 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
                         icon_play(mut v, "fs_m_play_ic", 17.0, c_obsidian())
                     }
                 }
+                attach_tooltip(s, if s.playing { "Pausar" } else { "Reproducir" }, mut v)
                 v.row("fs_m_next", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st_icon_btn }) { mut v =>
                     v.on_click(Msg.NextTrack)
                     icon_next(mut v, "fs_m_next_ic", 15.0, c_fg())
                 }
+                attach_tooltip(s, "Siguiente canción", mut v)
                 v.col("fs_m_el_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .End }) { mut v =>
                     v.text("fs_m_el", format_ms(display_elapsed_ms(s)), st_time)
                 }
@@ -355,6 +365,7 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
             v.space()
             let liked = s.library.is_liked_track(t)
             draw_like_btn(mut v, "fs_m_like", liked, accent, t, 32.0)
+            attach_tooltip(s, if liked { "Quitar me gusta" } else { "Darle me gusta" }, mut v)
         }
         v.rect("fs_mini_sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
     }
