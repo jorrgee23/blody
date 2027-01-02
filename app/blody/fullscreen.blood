@@ -214,12 +214,28 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                     let liked = s.library.is_liked_track(t)
                     draw_like_btn(mut v, "fs_like", liked, accent, t, 36.0)
                     let is_muted = s.muted || s.volume < 0.01
-                    v.row("fs_mute", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
-                        v.on_click(Msg.ToggleMute)
-                        icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
+                    v.row("fs_vol_grp", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        v.row("fs_mute", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: if is_muted { st_icon_btn_on } else { st_icon_btn } }) { mut v =>
+                            v.on_click(Msg.ToggleMute)
+                            icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
+                        }
+                        let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
+                        draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, c_bone(), false)
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                .Wheel { dy, .. } => {
+                                    if dy < -0.5 {
+                                        ui.Reply.Send(Msg.VolumeDelta { delta: 0.05 })
+                                    } else if dy > 0.5 {
+                                        ui.Reply.Send(Msg.VolumeDelta { delta: -0.05 })
+                                    } else {
+                                        ui.Reply.Pass
+                                    }
+                                }
+                                _ => ui.Reply.Pass
+                            }
+                        }
                     }
-                    let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
-                    draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, c_bone(), false)
                 }
             }
             v.on_input { move ev =>

@@ -44,6 +44,7 @@ pub struct PlaybackSession {
     pub muted: bool = false
     pub shuffle: bool = false
     pub repeat: bool = false
+    pub last_page: str = "explore"
 }
 
 @derive(std.Json)
@@ -51,6 +52,7 @@ pub struct Library {
     pub liked: Vec<SavedTrack> = []
     pub recent: Vec<SavedTrack> = []
     pub playlists: Vec<Playlist> = []
+    pub search_history: Vec<str> = []
     pub eq: EqSettings = EqSettings {}
     pub session: PlaybackSession = PlaybackSession {}
 }
@@ -171,6 +173,42 @@ pub fn Library.record_recent(mut lib: Library, track: SavedTrack) {
         }
     }
     lib.recent = move next
+}
+
+pub fn Library.record_search(mut lib: Library, query: str) {
+    let clean = query.trim()
+    if clean.is_empty() {
+        return
+    }
+    let clean_low = std.text.ascii_lower_str(clean)
+    let next: Vec<str> = [clean]
+    for i in 0..lib.search_history.len() {
+        if next.len() >= 8 {
+            break
+        }
+        let existing = lib.search_history[i].trim()
+        if !existing.is_empty() && std.text.ascii_lower_str(existing) != clean_low {
+            next.push(existing)
+        }
+    }
+    lib.search_history = move next
+}
+
+pub fn Library.remove_search(mut lib: Library, index: u64) {
+    if index >= lib.search_history.len() {
+        return
+    }
+    let next: Vec<str> = []
+    for i in 0..lib.search_history.len() {
+        if i != index {
+            next.push(lib.search_history[i].clone())
+        }
+    }
+    lib.search_history = move next
+}
+
+pub fn Library.clear_searches(mut lib: Library) {
+    lib.search_history = []
 }
 
 pub fn playlist_mosaic_urls(tracks: [SavedTrack]) -> Vec<str> {

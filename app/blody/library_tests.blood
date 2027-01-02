@@ -368,3 +368,70 @@ test "categories catalog and CategoryDetail flow work cleanly" {
     assert(s.queue.len() == 2)
     assert(s.now_playing.is_some())
 }
+
+test "session last_page and search_history persist cleanly with bounds" {
+    assert(serialize_page(.Explore) == "explore")
+    assert(serialize_page(.Search) == "search")
+    assert(serialize_page(.Liked) == "liked")
+    assert(serialize_page(.Recent) == "recent")
+    assert(serialize_page(.Playlists) == "playlists")
+    assert(serialize_page(.Settings) == "settings")
+    assert(serialize_page(.Playlist { index: 1u64 }) == "playlist:1")
+
+    assert(restore_saved_page("liked", 0u64) == .Liked)
+    assert(restore_saved_page("playlist:0", 2u64) is .Playlist { index: 0u64 })
+    assert(restore_saved_page("playlist:9", 2u64) == .Playlists)
+    assert(restore_saved_page("category:calma", 0u64) is .CategoryDetail { category: _ })
+    assert(restore_saved_page("category:nope", 0u64) == .Search)
+    assert(restore_saved_page("unknown", 0u64) == .Explore)
+
+    let lib = Library {}
+    for i in 0..10u64 {
+        lib.record_search("query $i")
+    }
+    assert(lib.search_history.len() == 8u64)
+    assert(lib.search_history[0] == "query 9")
+    lib.record_search("QUERY 5")
+    assert(lib.search_history[0] == "QUERY 5")
+    assert(lib.search_history.len() == 8u64)
+    lib.remove_search(0u64)
+    assert(lib.search_history.len() == 7u64)
+    lib.clear_searches()
+    assert(lib.search_history.is_empty())
+}
+
+test "v0.3.0 volume wheel, playlist toast, clear search, and eq tick freeze" {
+    let s = State { volume: 0.5, muted: false }
+    on(mut s, Msg.VolumeDelta { delta: 0.05 }, mut ui.Cmds.new<Msg>())
+    assert(s.volume > 0.54 && s.volume < 0.56)
+    on(mut s, Msg.VolumeDelta { delta: -1.0 }, mut ui.Cmds.new<Msg>())
+    assert(s.muted && s.volume == 0.0)
+    on(mut s, Msg.VolumeDelta { delta: 0.05 }, mut ui.Cmds.new<Msg>())
+    assert(!s.muted && s.volume > 0.04 && s.volume < 0.06)
+
+    // eq_anim_tick stays frozen when paused and advances only while playing
+    let t0 = s.eq_anim_tick
+    on(mut s, Msg.Tick, mut ui.Cmds.new<Msg>())
+    assert(s.eq_anim_tick == t0)
+    s.playing = true
+    on(mut s, Msg.Tick, mut ui.Cmds.new<Msg>())
+    assert(s.eq_anim_tick == t0 + 1u64)
+
+    // AddTrackToPlaylist triggers toast and ClearToast honors seq
+    let _ = s.library.create_playlist("Favoritas")
+    let tr = SavedTrack { id: "x1", title: "Track", artist: "Art", album: "Alb", duration_sec: 180, thumb_url: "" }
+    on(mut s, Msg.AddTrackToPlaylist { index: 0u64, track: tr }, mut ui.Cmds.new<Msg>())
+    assert(s.library.playlists[0].tracks.len() == 1)
+    assert(!s.toast_text.is_empty())
+    let seq = s.toast_seq
+    on(mut s, Msg.ClearToast { seq: seq - 1u64 }, mut ui.Cmds.new<Msg>())
+    assert(!s.toast_text.is_empty())
+    on(mut s, Msg.ClearToast { seq }, mut ui.Cmds.new<Msg>())
+    assert(s.toast_text.is_empty())
+
+    // ClearSearch empties query and results
+    s.query = "rock"
+    s.last_searched_query = "rock"
+    on(mut s, Msg.ClearSearch, mut ui.Cmds.new<Msg>())
+    assert(s.query.is_empty() && s.last_searched_query.is_empty() && s.song_results.is_empty())
+}

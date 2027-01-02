@@ -195,13 +195,16 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                     let t_q = t.clone()
                                     v.on_input { move ev =>
                                         match ev.kind {
-                                            .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.AddToQueue { track: t_q.clone() })
+                                            .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.OpenTrackMenu { track: t_q.clone() })
                                             _ => ui.Reply.Pass
                                         }
                                     }
                                     v.col("ar_tn_${ai}_$ti", ui.Box { w: .Fixed { pt: 26.0 }, h: .Hug, align: .End }) { mut v =>
-                                        let num_lbl = if is_cur && s.playing { "▶" } else { "${ti + 1}" }
-                                        v.text("ar_tn_t_${ai}_$ti", num_lbl, if is_cur { st_num_on } else { st_num })
+                                        if is_cur {
+                                            icon_eq_bars(mut v, "ar_eq_${ai}_$ti", 13.0, c_crimson_bright(), s.playing, s.eq_anim_tick)
+                                        } else {
+                                            v.text("ar_tn_t_${ai}_$ti", "${ti + 1}", st_num)
+                                        }
                                     }
                                     v.col("ar_ti_${ai}_$ti", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                                         v.text("ar_tt_${ai}_$ti", t.title, st_tr_t)

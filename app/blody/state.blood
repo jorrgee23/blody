@@ -74,6 +74,7 @@ pub enum Msg {
     EqNudgeGroup { group: u64, delta_db: f32 }
     OpenPlaylist { index: u64 }
     OpenAlbum { album: SavedAlbum }
+    OpenAlbumByName { title: str, artist: str, thumb_url: str }
     OpenAlbumFromCategory { album: SavedAlbum, category: Category }
     OpenCategory { category: Category }
     PlayCategoryShuffle
@@ -97,6 +98,9 @@ pub enum Msg {
     ClearUpcomingQueue
     DismissError
     SetQuery { text: str }
+    ClearSearch
+    RemoveSearchHistory { index: u64 }
+    ClearSearchHistory
     SubmitSearch
     QuickSearch { query: str }
     PlayTrack { track: SavedTrack }
@@ -129,12 +133,15 @@ pub enum Msg {
     SeekPermille { permille: u64 }
     VolumeUp
     VolumeDown
+    VolumeDelta { delta: f32 }
     SetVolumePermille { permille: u64 }
+    ClearToast { seq: u64 }
     Resized { w: f32, h: f32 }
     ToggleLike { track: SavedTrack }
     SetNewPlaylistName { text: str }
     CreatePlaylist
     AddCurrentToPlaylist { index: u64 }
+    AddTrackToPlaylist { index: u64, track: SavedTrack }
     SearchSongsDone { seq: u64, tracks: Vec<SavedTrack>, artist: Option<SavedArtist> }
     SearchFailed { seq: u64, detail: str }
     ExploreLoaded { albums: Vec<SavedAlbum> }
@@ -157,7 +164,11 @@ pub struct State {
     pub searching: bool = false
     pub search_error: str = ""
     pub tick_count: u64 = 0
+    pub eq_anim_tick: u64 = 0
     pub last_query_tick: u64 = 0
+    pub toast_text: str = ""
+    pub last_toast_text: str = ""
+    pub toast_seq: u64 = 0
     pub query_dirty: bool = false
     pub last_searched_query: str = ""
     pub search_seq: u64 = 0
@@ -224,6 +235,7 @@ pub struct State {
     // Outgoing commands for worker threads (drained by main loop)
     pub pending_search: Option<(u64, str)> = .None
     pub pending_album_load: Option<SavedAlbum> = .None
+    pub pending_album_lookup: Option<(str, str, str)> = .None
     pub pending_category_load: Option<Category> = .None
     pub pending_artist_load: Option<SavedArtist> = .None
     pub pending_artist_lookup: Option<str> = .None
@@ -332,6 +344,77 @@ fn start_track(mut s: State, move track: SavedTrack, start_ms: u64 = 0) {
     s.pending_play = .Some(move track)
 }
 
+pub fn search_input_id() -> ui.Id {
+    ui.key("root_stack")
+        .child("root")
+        .child("body")
+        .child("main")
+        .child("pg_search")
+        .child("sr_hdr")
+        .child("search_bar")
+        .child("search_field_wrap")
+        .child("search_input")
+}
+
+fn show_toast(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
+    s.toast_seq += 1
+    s.last_toast_text = text.clone()
+    s.toast_text = move text
+    cmds.after(std.time.millis(1600), Msg.ClearToast { seq: s.toast_seq })
+}
+
+pub fn serialize_page(page: Page) -> str {
+    match page {
+        Page.Explore => "explore"
+        Page.Search => "search"
+        Page.Liked => "liked"
+        Page.Recent => "recent"
+        Page.Playlists => "playlists"
+        Page.Playlist { index } => "playlist:$index"
+        Page.Settings => "settings"
+        Page.CategoryDetail { category } => "category:${category.id}"
+        Page.AlbumDetail { album: _ } => "explore"
+        Page.ArtistDetail { artist: _ } => "search"
+    }
+}
+
+pub fn restore_saved_page(raw: str, playlist_count: u64) -> Page {
+    if raw == "search" {
+        return .Search
+    }
+    if raw == "liked" {
+        return .Liked
+    }
+    if raw == "recent" {
+        return .Recent
+    }
+    if raw == "playlists" {
+        return .Playlists
+    }
+    if raw == "settings" {
+        return .Settings
+    }
+    if raw.starts_with("playlist:") {
+        let num_s = raw[9..raw.len()].clone()
+        let idx = std.num.parse_u64(num_s) catch { _ => return .Playlists }
+        if idx < playlist_count {
+            return .Playlist { index: idx }
+        }
+        return .Playlists
+    }
+    if raw.starts_with("category:") {
+        let cid = raw[9..raw.len()].clone()
+        let cats = default_categories()
+        for i in 0..cats.len() {
+            if cats[i].id == cid {
+                return .CategoryDetail { category: cats[i].clone() }
+            }
+        }
+        return .Search
+    }
+    .Explore
+}
+
 pub fn sync_session_to_library(mut s: State) {
     let cur: Vec<SavedTrack> = []
     if s.now_playing is .Some(t) {
@@ -358,6 +441,7 @@ pub fn sync_session_to_library(mut s: State) {
         muted: s.muted
         shuffle: s.shuffle
         repeat: s.repeat
+        last_page: serialize_page(s.page)
     }
 }
 
@@ -511,7 +595,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         Msg.Tick => {
             s.tick_count += 1
-            if s.query_dirty && s.tick_count >= s.last_query_tick + 6 {
+            if s.playing {
+                s.eq_anim_tick += 1
+            }
+            if s.query_dirty && s.tick_count >= s.last_query_tick + 5 {
                 let q = s.query.trim()
                 if q != s.last_searched_query {
                     trigger_search(mut s, q)
@@ -520,22 +607,45 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
             }
         }
-        Msg.GoExplore => s.page = .Explore
+        Msg.GoExplore => {
+            s.track_menu = .None
+            s.page = .Explore
+            s.library_dirty = true
+        }
         Msg.ReloadExplore => {
             s.explore_loading = true
             s.pending_explore_reload = true
         }
         Msg.GoSearch => {
+            s.track_menu = .None
             s.page = .Search
+            s.library_dirty = true
+            cmds.focus(search_input_id())
             if !s.category_covers_requested {
                 s.category_covers_requested = true
                 s.pending_category_covers = true
             }
         }
-        Msg.GoLiked => s.page = .Liked
-        Msg.GoRecent => s.page = .Recent
-        Msg.GoPlaylists => s.page = .Playlists
-        Msg.GoSettings => s.page = .Settings
+        Msg.GoLiked => {
+            s.track_menu = .None
+            s.page = .Liked
+            s.library_dirty = true
+        }
+        Msg.GoRecent => {
+            s.track_menu = .None
+            s.page = .Recent
+            s.library_dirty = true
+        }
+        Msg.GoPlaylists => {
+            s.track_menu = .None
+            s.page = .Playlists
+            s.library_dirty = true
+        }
+        Msg.GoSettings => {
+            s.track_menu = .None
+            s.page = .Settings
+            s.library_dirty = true
+        }
         Msg.EqToggleEnabled => {
             s.library.eq.enabled = !s.library.eq.enabled
             let bands = s.library.eq.normalized_bands()
@@ -589,13 +699,26 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.library.eq.preset = "Personalizado"
             push_eq_update(mut s, move bands)
         }
-        Msg.OpenPlaylist { index } => s.page = .Playlist { index }
+        Msg.OpenPlaylist { index } => {
+            s.track_menu = .None
+            s.page = .Playlist { index }
+            s.library_dirty = true
+        }
         Msg.OpenAlbum { album } => {
+            s.track_menu = .None
             s.album_back_category = .None
             s.album_tracks = []
             s.album_loading = true
             s.pending_album_load = .Some(album.clone())
             s.page = .AlbumDetail { album: move album }
+        }
+        Msg.OpenAlbumByName { title, artist, thumb_url } => {
+            s.track_menu = .None
+            let clean = title.trim()
+            if !clean.is_empty() {
+                s.pending_album_lookup = .Some((clean, artist.trim(), thumb_url))
+                show_toast(mut s, "Abriendo álbum...", mut cmds)
+            }
         }
         Msg.OpenAlbumFromCategory { album, category } => {
             s.album_back_category = .Some(move category)
@@ -676,6 +799,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.PlayNext { track } => {
             s.track_menu = .None
+            let title = track.title.clone()
             if s.now_playing.is_none() {
                 s.consecutive_failures = 0
                 start_track(mut s, move track)
@@ -686,12 +810,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 s.up_next = move next_un
                 s.library_dirty = true
+                show_toast(mut s, "Siguiente en cola: $title", mut cmds)
             }
         }
         Msg.AddToQueue { track } => {
             s.track_menu = .None
+            let title = track.title.clone()
             s.up_next.push(move track)
             s.library_dirty = true
+            show_toast(mut s, "Añadida a la cola: $title", mut cmds)
         }
         Msg.MoveUpNext { index, delta } => {
             if swap_vec_tracks(mut s.up_next, index, delta, 0u64) {
@@ -798,13 +925,41 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.last_query_tick = s.tick_count
             }
         }
+        Msg.ClearSearch => {
+            s.query = ""
+            s.query_dirty = false
+            s.searching = false
+            s.search_error = ""
+            s.last_searched_query = ""
+            s.song_results = []
+            s.search_artist = .None
+            cmds.focus(search_input_id())
+        }
+        Msg.RemoveSearchHistory { index } => {
+            s.library.remove_search(index)
+            s.library_dirty = true
+        }
+        Msg.ClearSearchHistory => {
+            s.library.clear_searches()
+            s.library_dirty = true
+        }
         Msg.SubmitSearch => {
             s.page = .Search
+            let q = s.query.trim()
+            if !q.is_empty() {
+                s.library.record_search(q)
+                s.library_dirty = true
+            }
             trigger_search(mut s, s.query.clone())
         }
         Msg.QuickSearch { query } => {
             s.query = query.clone()
             s.page = .Search
+            let q = query.trim()
+            if !q.is_empty() {
+                s.library.record_search(q)
+                s.library_dirty = true
+            }
             trigger_search(mut s, query)
         }
         Msg.PlayTrack { track } => {
@@ -1152,18 +1307,43 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.muted = false
             let v = s.volume + 0.1
             s.volume = if v > 1.0 { 1.0 } else { v }
+            s.prev_volume = s.volume
             s.pending_volume = .Some(s.volume)
+            s.library_dirty = true
         }
         Msg.VolumeDown => {
             let v = s.volume - 0.1
             s.volume = if v <= 0.01 { s.muted = true; 0.0 } else { v }
+            if !s.muted { s.prev_volume = s.volume }
             s.pending_volume = .Some(s.volume)
+            s.library_dirty = true
+        }
+        Msg.VolumeDelta { delta } => {
+            let base = if s.muted && delta > 0.0 { 0.0 } else { s.volume }
+            let next_v = std.f32.clamp(base + delta, 0.0, 1.0)
+            if next_v <= 0.005 {
+                s.muted = true
+                s.volume = 0.0
+            } else {
+                s.muted = false
+                s.volume = next_v
+                s.prev_volume = next_v
+            }
+            s.pending_volume = .Some(s.volume)
+            s.library_dirty = true
         }
         Msg.SetVolumePermille { permille } => {
             let clamped = if permille > 1000 { 1000u64 } else { permille }
             s.volume = clamped.to_f32() / 1000.0
             s.muted = clamped == 0
+            if !s.muted { s.prev_volume = s.volume }
             s.pending_volume = .Some(s.volume)
+            s.library_dirty = true
+        }
+        Msg.ClearToast { seq } => {
+            if s.toast_seq == seq {
+                s.toast_text = ""
+            }
         }
         Msg.Resized { w, h } => {
             if w > 180.0 {
@@ -1174,8 +1354,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.ToggleLike { track } => {
-            let _ = s.library.toggle_like(track)
+            let liked_now = s.library.toggle_like(track)
             s.library_dirty = true
+            let msg = if liked_now { "Añadida a Me gustas" } else { "Quitada de Me gustas" }
+            show_toast(mut s, msg, mut cmds)
         }
         Msg.SetNewPlaylistName { text } => {
             s.new_playlist_name = move text
@@ -1185,11 +1367,27 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.new_playlist_name = ""
             s.library_dirty = true
             s.page = .Playlist { index: idx }
+            show_toast(mut s, "Lista creada", mut cmds)
         }
         Msg.AddCurrentToPlaylist { index } => {
             if s.now_playing is .Some(t) {
-                let _ = s.library.add_to_playlist(index, t)
+                let added = s.library.add_to_playlist(index, t)
                 s.library_dirty = true
+                if index < s.library.playlists.len() {
+                    let pname = s.library.playlists[index].name.clone()
+                    let msg = if added { "Añadida a \"$pname\"" } else { "Ya estaba en \"$pname\"" }
+                    show_toast(mut s, msg, mut cmds)
+                }
+            }
+        }
+        Msg.AddTrackToPlaylist { index, track } => {
+            s.track_menu = .None
+            if index < s.library.playlists.len() {
+                let added = s.library.add_to_playlist(index, track)
+                s.library_dirty = true
+                let pname = s.library.playlists[index].name.clone()
+                let msg = if added { "Añadida a \"$pname\"" } else { "Ya estaba en \"$pname\"" }
+                show_toast(mut s, msg, mut cmds)
             }
         }
         Msg.SearchSongsDone { seq, tracks, artist } => {
@@ -1198,6 +1396,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.search_error = ""
                 s.song_results = dedupe_saved_tracks(tracks)
                 s.search_artist = move artist
+                if !s.last_searched_query.trim().is_empty() && !s.song_results.is_empty() {
+                    s.library.record_search(s.last_searched_query)
+                    s.library_dirty = true
+                }
             }
         }
         Msg.SearchFailed { seq, detail } => {

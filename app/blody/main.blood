@@ -4,6 +4,7 @@ enum SearchJob {
     Songs { seq: u64, query: str }
     Explore
     AlbumTracks { album: SavedAlbum }
+    AlbumLookup { title: str, artist: str, thumb_url: str }
     Category { category: Category }
     Quit
 }
@@ -126,6 +127,26 @@ fn search_worker(
                     }
                 }
                 let _ = events.try_send(Msg.AlbumTracksLoaded { browse_id: album.browse_id, tracks: move out })
+            }
+            SearchJob.AlbumLookup { title, artist, thumb_url } => {
+                let q = if artist.is_empty() { title.clone() } else { "$title $artist" }
+                if (try { ytmusic.search_albums(q, locale)? }) is .Ok(albs) {
+                    if !albs.is_empty() {
+                        let chosen = SavedAlbum.from_yt(albs[0])
+                        let t_low = std.text.ascii_lower_str(title)
+                        for i in 0..albs.len() {
+                            let c_low = std.text.ascii_lower_str(albs[i].title)
+                            if c_low.contains(t_low) || t_low.contains(c_low) {
+                                chosen = SavedAlbum.from_yt(albs[i])
+                                break
+                            }
+                        }
+                        if chosen.thumb_url.is_empty() && !thumb_url.is_empty() {
+                            chosen.thumb_url = thumb_url
+                        }
+                        let _ = events.try_send(Msg.OpenAlbum { album: move chosen })
+                    }
+                }
             }
             SearchJob.Category { category } => {
                 let s_res = try { ytmusic.search_songs(category.songs_query, locale)? }
@@ -844,7 +865,17 @@ pub fn main() -> u8 {
         } else {
             init_sess.elapsed_ms
         }
+        let init_page = restore_saved_page(init_sess.last_page, init_lib.playlists.len())
+        let init_cat_load = init_page is .CategoryDetail { category: _ }
+        let init_pending_cat: Option<Category> = if init_page is .CategoryDetail { category: c } {
+            .Some(c.clone())
+        } else {
+            .None
+        }
         let state = State {
+            page: move init_page
+            category_loading: init_cat_load
+            pending_category_load: move init_pending_cat
             library: move init_lib
             locale_label: locale_label
             native_win_controls: WinCtrl.has_native() != 0
@@ -893,6 +924,7 @@ pub fn main() -> u8 {
             })
 
             let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+            runner.set_idle_wait_ms(120)
             defer runner.close()
 
             loop {
@@ -980,6 +1012,9 @@ pub fn main() -> u8 {
                 }
                 if std.mem.take(mut state.pending_album_load) is .Some(album) {
                     let _ = search_ch.try_send(SearchJob.AlbumTracks { album: move album })
+                }
+                if std.mem.take(mut state.pending_album_lookup) is .Some((title, artist, thumb_url)) {
+                    let _ = search_ch.try_send(SearchJob.AlbumLookup { title: move title, artist: move artist, thumb_url: move thumb_url })
                 }
                 if std.mem.take(mut state.pending_category_load) is .Some(category) {
                     let _ = search_ch.try_send(SearchJob.Category { category: move category })
@@ -1104,7 +1139,9 @@ pub fn main() -> u8 {
                             sh.window(ui.app.MAIN, "Blody", 1280.0, 800.0)
                         }
                         sh.on_change { info => Msg.Resized { w: info.w, h: info.h } }
-                        sh.every("pump", std.time.millis(50), Msg.Tick)
+                        if _s.playing || _s.query_dirty {
+                            sh.every("pump", std.time.millis(60), Msg.Tick)
+                        }
                     },
                     { _wid, s, mut v => draw(s, covers, logo_id, mut v) },
                     { mut s, move m, mut cmds => on(mut s, move m, mut cmds) },

@@ -79,6 +79,43 @@ pub fn icon_pause(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     }
 }
 
+fn eq_bar_wave(tick: u64, period: u64, phase: u64) -> f32 {
+    if period < 2 {
+        return 0.5
+    }
+    let half = period / 2
+    let p = (tick + phase) % period
+    let norm = if p < half {
+        p.to_f32() / half.to_f32()
+    } else {
+        (period - p).to_f32() / half.to_f32()
+    }
+    0.22 + 0.72 * norm
+}
+
+/// Minimalist 3-bar live equalizer indicator for active rows; freezes calmly on pause.
+pub fn icon_eq_bars(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color, playing: bool, phase_tick: u64) {
+    let t0: f32 = if playing { eq_bar_wave(phase_tick, 8u64, 0u64) } else { 0.36 }
+    let t1: f32 = if playing { eq_bar_wave(phase_tick, 6u64, 2u64) } else { 0.58 }
+    let t2: f32 = if playing { eq_bar_wave(phase_tick, 10u64, 5u64) } else { 0.28 }
+    let h0 = std.f32.clamp(v.spring("${key}_b0", t0, motion.SWIFT), 0.18, 0.96)
+    let h1 = std.f32.clamp(v.spring("${key}_b1", t1, motion.SWIFT), 0.18, 0.96)
+    let h2 = std.f32.clamp(v.spring("${key}_b2", t2, motion.SWIFT), 0.18, 0.96)
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let bw = s * 0.20
+        let gap = s * 0.11
+        let base_y = s * 0.90
+        let max_h = s * 0.78
+        let x0 = (s - (bw * 3.0 + gap * 2.0)) * 0.5
+        let x1 = x0 + bw + gap
+        let x2 = x1 + bw + gap
+        fill_rect_tri(mut c, x0, base_y - max_h * h0, x0 + bw, base_y, color)
+        fill_rect_tri(mut c, x1, base_y - max_h * h1, x1 + bw, base_y, color)
+        fill_rect_tri(mut c, x2, base_y - max_h * h2, x2 + bw, base_y, color)
+    }
+}
+
 /// Crisp centered Previous track icon (bar + left triangle).
 pub fn icon_prev(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>

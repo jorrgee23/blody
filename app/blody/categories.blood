@@ -339,18 +339,14 @@ pub fn draw_category_page(s: State, category: Category, accent: ThemeColor, cove
                             let t_q = t.clone()
                             v.on_input { move ev =>
                                 match ev.kind {
-                                    .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.AddToQueue { track: t_q.clone() })
+                                    .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.OpenTrackMenu { track: t_q.clone() })
                                     _ => ui.Reply.Pass
                                 }
                             }
                             v.rect("cat_bar_$i", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: if is_cur { st_bar_on } else { st_bar_off } })
                             v.col("cat_num_$i", ui.Box { w: .Fixed { pt: 32.0 }, h: .Hug, align: .End }) { mut v =>
                                 if is_cur {
-                                    if s.playing {
-                                        icon_play(mut v, "cat_pic_$i", 12.0, c_crimson_bright())
-                                    } else {
-                                        icon_pause(mut v, "cat_aic_$i", 12.0, c_crimson_bright())
-                                    }
+                                    icon_eq_bars(mut v, "cat_eq_$i", 13.0, c_crimson_bright(), s.playing, s.eq_anim_tick)
                                 } else {
                                     v.text("cat_nt_$i", "${i + 1}", st_dim)
                                 }
