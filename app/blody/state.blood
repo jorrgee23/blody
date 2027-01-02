@@ -93,6 +93,13 @@ pub enum Msg {
     MoveQueueItem { index: u64, delta: i64 }
     OpenTrackMenu { track: SavedTrack }
     CloseTrackMenu
+    TrackHoverEnter { track: SavedTrack, x: f32, y: f32 }
+    TrackHoverMove { x: f32, y: f32 }
+    TrackHoverLeave { track_id: str }
+    HoverDwellFire { seq: u64 }
+    CloseHoverPopup
+    RemoveTrackFromQueue { track: SavedTrack }
+    PlayTrackFullscreen { track: SavedTrack }
     PlayQueueIndex { index: u64 }
     RemoveFromQueue { index: u64 }
     ClearUpcomingQueue
@@ -108,6 +115,7 @@ pub enum Msg {
     NextTrack
     PrevTrack
     TrackFinished
+    TrackCrossfade
     TrackFailed { track_id: str, reason: str }
     ToggleShuffle
     ToggleRepeat
@@ -131,6 +139,8 @@ pub enum Msg {
     LyricsLoaded { track_id: str, data: ytmusic.LyricsData }
     SeekRelative { delta_sec: i64 }
     SeekPermille { permille: u64 }
+    SeekDragPreview { permille: u64 }
+    SeekDragCancel
     VolumeUp
     VolumeDown
     VolumeDelta { delta: f32 }
@@ -196,6 +206,14 @@ pub struct State {
     pub play_history: Vec<SavedTrack> = []
     pub queue_index: u64 = 0
     pub track_menu: Option<SavedTrack> = .None
+    pub hover_track: Option<SavedTrack> = .None
+    pub hover_seq: u64 = 0
+    pub hover_cursor_x: f32 = 0.0
+    pub hover_cursor_y: f32 = 0.0
+    pub hover_popup: Option<SavedTrack> = .None
+    pub hover_popup_x: f32 = 0.0
+    pub hover_popup_y: f32 = 0.0
+    pub drag_seek_ratio: Option<f32> = .None
     pub now_playing: Option<SavedTrack> = .None
     pub seek_epoch: u64 = 0
     pub playing: bool = false
@@ -241,6 +259,7 @@ pub struct State {
     pub pending_artist_lookup: Option<str> = .None
     pub pending_play: Option<SavedTrack> = .None
     pub pending_play_start_ms: u64 = 0
+    pub pending_play_crossfade: bool = false
     pub pending_lyrics: Option<SavedTrack> = .None
     pub pending_toggle_pause: bool = false
     pub pending_volume: Option<f32> = .None
@@ -325,11 +344,12 @@ pub fn format_ms(ms: u64) -> str {
     }
 }
 
-fn start_track(mut s: State, move track: SavedTrack, start_ms: u64 = 0) {
+fn start_track(mut s: State, move track: SavedTrack, start_ms: u64 = 0, crossfade: bool = false) {
     s.library.record_recent(track)
     s.library_dirty = true
     s.playback_error = ""
     s.restored_track_unloaded = false
+    s.drag_seek_ratio = .None
     s.elapsed_ms = start_ms
     s.duration_ms = track.duration_sec * 1000
     s.lyrics_track_id = track.id.clone()
@@ -341,6 +361,7 @@ fn start_track(mut s: State, move track: SavedTrack, start_ms: u64 = 0) {
     s.playing = true
     s.player_status = "Cargando..."
     s.pending_play_start_ms = start_ms
+    s.pending_play_crossfade = crossfade
     s.pending_play = .Some(move track)
 }
 
@@ -354,6 +375,39 @@ pub fn search_input_id() -> ui.Id {
         .child("search_bar")
         .child("search_field_wrap")
         .child("search_input")
+}
+
+fn cancel_hover_dwell(mut s: State) {
+    s.hover_track = .None
+    s.hover_popup = .None
+    s.hover_seq += 1
+}
+
+pub fn State.is_in_up_next(s: State, track: SavedTrack) -> bool {
+    for i in 0..s.up_next.len() {
+        if SavedTrack.same_song(s.up_next[i], track) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn display_progress_ratio(s: State) -> f32 {
+    if s.drag_seek_ratio is .Some(r) {
+        std.f32.clamp(r, 0.0, 1.0)
+    } else if s.duration_ms > 0 {
+        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+pub fn display_elapsed_ms(s: State) -> u64 {
+    if s.drag_seek_ratio is .Some(r) {
+        (std.f32.clamp(r, 0.0, 1.0) * s.duration_ms.to_f32() + 0.5).to_u64()
+    } else {
+        s.elapsed_ms
+    }
 }
 
 fn show_toast(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
@@ -609,6 +663,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.GoExplore => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Explore
             s.library_dirty = true
         }
@@ -618,6 +673,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.GoSearch => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Search
             s.library_dirty = true
             cmds.focus(search_input_id())
@@ -628,21 +684,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.GoLiked => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Liked
             s.library_dirty = true
         }
         Msg.GoRecent => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Recent
             s.library_dirty = true
         }
         Msg.GoPlaylists => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Playlists
             s.library_dirty = true
         }
         Msg.GoSettings => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Settings
             s.library_dirty = true
         }
@@ -701,11 +761,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.OpenPlaylist { index } => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.page = .Playlist { index }
             s.library_dirty = true
         }
         Msg.OpenAlbum { album } => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.album_back_category = .None
             s.album_tracks = []
             s.album_loading = true
@@ -714,6 +776,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.OpenAlbumByName { title, artist, thumb_url } => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             let clean = title.trim()
             if !clean.is_empty() {
                 s.pending_album_lookup = .Some((clean, artist.trim(), thumb_url))
@@ -721,6 +784,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.OpenAlbumFromCategory { album, category } => {
+            s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.album_back_category = .Some(move category)
             s.album_tracks = []
             s.album_loading = true
@@ -728,6 +793,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.page = .AlbumDetail { album: move album }
         }
         Msg.OpenCategory { category } => {
+            s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.category_tracks = []
             s.category_albums = []
             s.category_loading = true
@@ -746,6 +813,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.OpenArtist { artist } => {
+            s.track_menu = .None
+            cancel_hover_dwell(mut s)
             s.artist_profile = .Some(artist.clone())
             s.artist_albums = []
             s.artist_top_tracks = []
@@ -755,6 +824,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.OpenArtistByName { name } => {
             s.track_menu = .None
+            cancel_hover_dwell(mut s)
             let trimmed = name.trim()
             if !trimmed.is_empty() {
                 s.pending_artist_lookup = .Some(trimmed)
@@ -792,13 +862,114 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.show_queue = !s.show_queue
         }
         Msg.OpenTrackMenu { track } => {
+            s.hover_popup = .None
+            s.hover_seq += 1
             s.track_menu = .Some(move track)
         }
         Msg.CloseTrackMenu => {
             s.track_menu = .None
+            s.hover_seq += 1
+        }
+        Msg.TrackHoverEnter { track, x, y } => {
+            if s.track_menu.is_some() {
+                return
+            }
+            if s.hover_track is .Some(cur) {
+                if SavedTrack.same_song(cur, track) {
+                    s.hover_cursor_x = x
+                    s.hover_cursor_y = y
+                    return
+                }
+            }
+            s.hover_popup = .None
+            s.hover_track = .Some(move track)
+            s.hover_cursor_x = x
+            s.hover_cursor_y = y
+            s.hover_seq += 1
+            cmds.after(std.time.millis(600), Msg.HoverDwellFire { seq: s.hover_seq })
+        }
+        Msg.TrackHoverMove { x, y } => {
+            s.hover_cursor_x = x
+            s.hover_cursor_y = y
+        }
+        Msg.TrackHoverLeave { track_id } => {
+            if s.hover_track is .Some(cur) {
+                if cur.id == track_id {
+                    s.hover_track = .None
+                    s.hover_seq += 1
+                }
+            }
+        }
+        Msg.HoverDwellFire { seq } => {
+            if s.hover_seq == seq && s.track_menu.is_none() {
+                if s.hover_track is .Some(t) {
+                    s.hover_popup = .Some(t.clone())
+                    s.hover_popup_x = s.hover_cursor_x
+                    s.hover_popup_y = s.hover_cursor_y
+                }
+            }
+        }
+        Msg.CloseHoverPopup => {
+            s.hover_popup = .None
+            s.hover_seq += 1
+        }
+        Msg.RemoveTrackFromQueue { track } => {
+            let next_un: Vec<SavedTrack> = []
+            for i in 0..s.up_next.len() {
+                if !SavedTrack.same_song(s.up_next[i], track) {
+                    next_un.push(s.up_next[i].clone())
+                }
+            }
+            s.up_next = move next_un
+            s.track_menu = .None
+            s.hover_popup = .None
+            s.hover_seq += 1
+            s.library_dirty = true
+            show_toast(mut s, "Quitada de la cola", mut cmds)
+        }
+        Msg.PlayTrackFullscreen { track } => {
+            cancel_hover_dwell(mut s)
+            s.track_menu = .None
+            let already_playing = if s.now_playing is .Some(np) {
+                SavedTrack.same_song(np, track)
+            } else {
+                false
+            }
+            if !already_playing {
+                if s.page is .Liked {
+                    s.queue = s.library.liked.clone()
+                } else if s.page is .Recent {
+                    s.queue = s.library.recent.clone()
+                } else if s.page is .Search {
+                    s.queue = s.song_results.clone()
+                } else if s.page is .AlbumDetail { album: _ } {
+                    s.queue = s.album_tracks.clone()
+                } else if s.page is .CategoryDetail { category: _ } {
+                    s.queue = s.category_tracks.clone()
+                } else if s.page is .Playlist { index } {
+                    if index < s.library.playlists.len() {
+                        s.queue = s.library.playlists[index].tracks.clone()
+                    }
+                } else if s.queue.is_empty() {
+                    s.queue = [track.clone()]
+                }
+                for i in 0..s.queue.len() {
+                    if SavedTrack.same_song(s.queue[i], track) {
+                        s.queue_index = i
+                        break
+                    }
+                }
+                s.consecutive_failures = 0
+                start_track(mut s, move track)
+            }
+            s.fullscreen_player = true
+            s.fs_show_lyrics = false
+            s.lyrics_off = .None
+            s.fs_mode_tick = s.tick_count
         }
         Msg.PlayNext { track } => {
             s.track_menu = .None
+            s.hover_popup = .None
             let title = track.title.clone()
             if s.now_playing.is_none() {
                 s.consecutive_failures = 0
@@ -815,6 +986,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.AddToQueue { track } => {
             s.track_menu = .None
+            s.hover_popup = .None
             let title = track.title.clone()
             s.up_next.push(move track)
             s.library_dirty = true
@@ -899,6 +1071,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.playback_error = ""
         }
         Msg.PlayTrackWithQueue { track, queue } => {
+            cancel_hover_dwell(mut s)
+            s.track_menu = .None
             s.queue = move queue
             s.queue_index = 0
             for i in 0..s.queue.len() {
@@ -963,6 +1137,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             trigger_search(mut s, query)
         }
         Msg.PlayTrack { track } => {
+            cancel_hover_dwell(mut s)
+            s.track_menu = .None
             if s.page is .Liked {
                 s.queue = s.library.liked.clone()
             } else if s.page is .Recent {
@@ -1081,6 +1257,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.player_status = "Finalizado"
             }
         }
+        Msg.TrackCrossfade => {
+            if s.repeat {
+                if s.now_playing is .Some(t) {
+                    start_track(mut s, t.clone(), 0, true)
+                }
+            } else if pop_up_next(mut s) is .Some(next_t) {
+                push_history(mut s)
+                start_track(mut s, move next_t, 0, true)
+            } else if s.queue.len() > 1 {
+                push_history(mut s)
+                let next_i = next_queue_index(mut s)
+                s.queue_index = next_i
+                let track = s.queue[next_i].clone()
+                start_track(mut s, move track, 0, true)
+            } else {
+                s.playing = false
+                s.player_status = "Finalizado"
+            }
+        }
         Msg.TrackFailed { track_id, reason } => {
             let .Some(np) = s.now_playing else { return }
             if np.id != track_id {
@@ -1130,6 +1325,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         Msg.CloseOverlay => {
             if s.track_menu.is_some() {
                 s.track_menu = .None
+                s.hover_seq += 1
+            } else if s.hover_popup.is_some() {
+                s.hover_popup = .None
+                s.hover_seq += 1
             } else if s.show_shortcuts {
                 s.show_shortcuts = false
             } else if s.mini_mode {
@@ -1147,6 +1346,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.OpenFullscreenPlayer => {
+            cancel_hover_dwell(mut s)
+            s.track_menu = .None
             if s.now_playing.is_some() {
                 s.fullscreen_player = true
                 s.fs_show_lyrics = false
@@ -1155,6 +1356,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.OpenFullscreenLyrics => {
+            cancel_hover_dwell(mut s)
+            s.track_menu = .None
             if s.now_playing.is_some() {
                 s.fullscreen_player = true
                 s.fs_show_lyrics = true
@@ -1189,6 +1392,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.ToggleMiniMode => {
+            cancel_hover_dwell(mut s)
+            s.track_menu = .None
             if s.os_fullscreen {
                 s.os_fullscreen = false
                 cmds.fullscreen()
@@ -1295,6 +1500,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.SeekPermille { permille } => {
+            s.drag_seek_ratio = .None
             if s.now_playing.is_some() && s.duration_ms > 0 {
                 let clamped_pm = if permille > 1000 { 1000u64 } else { permille }
                 let target = (s.duration_ms * clamped_pm) / 1000
@@ -1302,6 +1508,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.seek_epoch += 1
                 s.pending_seek_ms = .Some(target)
             }
+        }
+        Msg.SeekDragPreview { permille } => {
+            let clamped_pm = if permille > 1000 { 1000u64 } else { permille }
+            s.drag_seek_ratio = .Some(std.f32.clamp(clamped_pm.to_f32() / 1000.0, 0.0, 1.0))
+        }
+        Msg.SeekDragCancel => {
+            s.drag_seek_ratio = .None
         }
         Msg.VolumeUp => {
             s.muted = false
@@ -1354,6 +1567,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         Msg.ToggleLike { track } => {
+            s.hover_popup = .None
             let liked_now = s.library.toggle_like(track)
             s.library_dirty = true
             let msg = if liked_now { "Añadida a Me gustas" } else { "Quitada de Me gustas" }
@@ -1382,6 +1596,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         Msg.AddTrackToPlaylist { index, track } => {
             s.track_menu = .None
+            s.hover_popup = .None
             if index < s.library.playlists.len() {
                 let added = s.library.add_to_playlist(index, track)
                 s.library_dirty = true

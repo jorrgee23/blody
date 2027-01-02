@@ -192,13 +192,6 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                     } else {
                                         v.on_click(Msg.PlayTrackWithQueue { track: t.clone(), queue: grp.tracks.clone() })
                                     }
-                                    let t_q = t.clone()
-                                    v.on_input { move ev =>
-                                        match ev.kind {
-                                            .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.OpenTrackMenu { track: t_q.clone() })
-                                            _ => ui.Reply.Pass
-                                        }
-                                    }
                                     v.col("ar_tn_${ai}_$ti", ui.Box { w: .Fixed { pt: 26.0 }, h: .Hug, align: .End }) { mut v =>
                                         if is_cur {
                                             icon_eq_bars(mut v, "ar_eq_${ai}_$ti", 13.0, c_crimson_bright(), s.playing, s.eq_anim_tick)
@@ -216,6 +209,7 @@ pub fn draw_artist_page(s: State, artist: SavedArtist, accent: ThemeColor, cover
                                     draw_like_btn(mut v, "ar_tl_${ai}_$ti", liked, accent, t, 28.0)
                                     draw_track_more_btn(mut v, "ar_tm_${ai}_$ti", t, 28.0)
                                 }
+                                attach_track_row_hover_and_menu(s, t, mut v)
                             }
                         }
                     }

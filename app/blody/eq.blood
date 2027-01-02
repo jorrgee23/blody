@@ -154,29 +154,27 @@ fn draw_eq_knob(
                 let st_needle = ui.canvas.StrokeStyle { width: 2.2, ink: needle_ink, caps: 0u32 }
                 c.line(pt(cx + nc * 6.0, cy + ns * 6.0), pt(cx + nc * 20.0, cy + ns * 20.0), st_needle)
             }
-            v.on_input { move ev =>
-                match ev.kind {
-                    .Wheel { dy, .. } => {
-                        let d: f32 = if dy < 0.0 { 1.0 } else { -1.0 }
-                        ui.Reply.Send(Msg.EqNudgeGroup { group, delta_db: d })
-                    }
-                    .Down { button: .Left, clicks } => {
-                        if clicks >= 2 {
-                            ui.Reply.Send(Msg.EqSetGroup { group, target_db: 0.0 })
-                        } else if ev.rect.h > 1.0 {
-                            ui.Reply.Send(Msg.EqSetGroup { group, target_db: db_from_vertical_ratio(ev.y / ev.rect.h) })
-                        } else {
-                            ui.Reply.Take
-                        }
-                    }
-                    _ => ui.Reply.Pass
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => {
+                    let d: f32 = if dy < 0.0 { 1.0 } else { -1.0 }
+                    ui.Reply.Send(Msg.EqNudgeGroup { group, delta_db: d })
                 }
+                .Down { button: .Left, clicks } => {
+                    if clicks >= 2 {
+                        ui.Reply.Send(Msg.EqSetGroup { group, target_db: 0.0 })
+                    } else {
+                        ui.Reply.Pass
+                    }
+                }
+                _ => ui.Reply.Pass
             }
-            v.on_drag { e =>
-                match e.kind {
-                    .Cancel => .None
-                    _ => .Some(Msg.EqSetGroup { group, target_db: db_from_vertical_ratio(e.ratio_y()) })
-                }
+        }
+        v.on_drag { e =>
+            match e.kind {
+                .Cancel => .None
+                _ => .Some(Msg.EqSetGroup { group, target_db: db_from_vertical_ratio(e.ratio_y()) })
             }
         }
 
@@ -283,30 +281,27 @@ fn draw_eq_fader(
                 v.decorative()
                 v.rect("eq_ft_$index", ui.Box { w: .Fixed { pt: thumb_sz }, h: .Fixed { pt: thumb_sz }, style: st_thumb })
             }
-
-            v.on_input { move ev =>
-                match ev.kind {
-                    .Wheel { dy, .. } => {
-                        let d: f32 = if dy < 0.0 { 1.0 } else { -1.0 }
-                        ui.Reply.Send(Msg.EqNudgeBand { index, delta_db: d })
-                    }
-                    .Down { button: .Left, clicks } => {
-                        if clicks >= 2 {
-                            ui.Reply.Send(Msg.EqSetBand { index, db: 0.0 })
-                        } else if ev.rect.h > 1.0 {
-                            ui.Reply.Send(Msg.EqSetBand { index, db: db_from_vertical_ratio(ev.y / ev.rect.h) })
-                        } else {
-                            ui.Reply.Take
-                        }
-                    }
-                    _ => ui.Reply.Pass
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => {
+                    let d: f32 = if dy < 0.0 { 1.0 } else { -1.0 }
+                    ui.Reply.Send(Msg.EqNudgeBand { index, delta_db: d })
                 }
+                .Down { button: .Left, clicks } => {
+                    if clicks >= 2 {
+                        ui.Reply.Send(Msg.EqSetBand { index, db: 0.0 })
+                    } else {
+                        ui.Reply.Pass
+                    }
+                }
+                _ => ui.Reply.Pass
             }
-            v.on_drag { e =>
-                match e.kind {
-                    .Cancel => .None
-                    _ => .Some(Msg.EqSetBand { index, db: db_from_vertical_ratio(e.ratio_y()) })
-                }
+        }
+        v.on_drag { e =>
+            match e.kind {
+                .Cancel => .None
+                _ => .Some(Msg.EqSetBand { index, db: db_from_vertical_ratio(e.ratio_y()) })
             }
         }
 

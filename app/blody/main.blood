@@ -21,10 +21,11 @@ enum LyricsJob {
 }
 
 enum PlayerCmd {
-    Play { track: SavedTrack, start_ms: u64 }
+    Play { track: SavedTrack, start_ms: u64, crossfade: bool }
     TogglePause
     SetVolume { vol: f32 }
     SetEq { enabled: bool, bands: Vec<f32> }
+    SetCrossfadeReady { enabled: bool }
     Seek { target_ms: u64 }
     Quit
 }
@@ -396,6 +397,7 @@ fn player_worker(
     let cur_vol: f32 = 0.85
     let cur_eq_enabled = true
     let cur_eq_bands: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let can_crossfade = false
     let cached_preload: Option<PreloadedTrack> = .None
 
     loop {
@@ -418,6 +420,9 @@ fn player_worker(
                     sp.set_eq(cur_eq_enabled, cur_eq_bands)
                 }
             }
+            PlayerCmd.SetCrossfadeReady { enabled } => {
+                can_crossfade = enabled
+            }
             PlayerCmd.TogglePause => {
                 paused = !paused
                 if speaker_opt is .Some(sp) {
@@ -425,7 +430,7 @@ fn player_worker(
                 }
             }
             PlayerCmd.Seek { target_ms: _ } => {}
-            PlayerCmd.Play { track, start_ms } => {
+            PlayerCmd.Play { track, start_ms, crossfade } => {
                 while preload_ready.try_recv() is .Ok(pl) {
                     cached_preload = .Some(move pl)
                 }
@@ -477,7 +482,9 @@ fn player_worker(
                     }
                     defer dec.close()
 
-                    sp.flush()
+                    if !crossfade {
+                        sp.flush()
+                    }
                     sp.set_volume(cur_vol)
                     sp.set_eq(cur_eq_enabled, cur_eq_bands)
                     sp.resume()
@@ -488,6 +495,7 @@ fn player_worker(
                     let seg_idx: u64 = 0
                     let skip_samples: u64 = 0
                     let base_ms: u64 = 0
+                    let decoded_frames_since_base: u64 = 0
                     if start_ms > 0 && total_ms > 0 {
                         let max_seek = if total_ms > 1500 { total_ms - 1500 } else { total_ms }
                         let clamped = if start_ms > max_seek { max_seek } else { start_ms }
@@ -501,9 +509,12 @@ fn player_worker(
                     let _ = events.try_send(Msg.ProgressUpdate { elapsed_ms: base_ms, duration_ms: total_ms })
                     let last_report_ms: u64 = 0
                     let aborted = false
+                    let crossfaded = false
                     let reached_eof = false
                     let decoded_any = false
                     let retried_seg = false
+                    let xfade_ms: u64 = sound.CROSSFADE_MS.to_u64()
+                    let max_tail_samples: u64 = sound.SAMPLE_RATE * 4 * 2
 
                     loop {
                         while preload_ready.try_recv() is .Ok(pl) {
@@ -524,6 +535,9 @@ fn player_worker(
                                     cur_eq_bands = move bands
                                     sp.set_eq(cur_eq_enabled, cur_eq_bands)
                                 }
+                                PlayerCmd.SetCrossfadeReady { enabled } => {
+                                    can_crossfade = enabled
+                                }
                                 PlayerCmd.TogglePause => {
                                     paused = !paused
                                     if paused { sp.pause() } else { sp.resume() }
@@ -536,6 +550,7 @@ fn player_worker(
                                             seg_idx = next_seg
                                             skip_samples = (skip_ms * sound.SAMPLE_RATE) / 1000 * 2
                                             base_ms = clamped
+                                            decoded_frames_since_base = 0
                                             last_report_ms = 0
                                             retried_seg = false
                                             dec.flush()
@@ -545,8 +560,8 @@ fn player_worker(
                                         }
                                     }
                                 }
-                                PlayerCmd.Play { track: next_t, start_ms: next_s } => {
-                                    let _ = cmds.try_send(PlayerCmd.Play { track: move next_t, start_ms: next_s })
+                                PlayerCmd.Play { track: next_t, start_ms: next_s, crossfade: next_x } => {
+                                    let _ = cmds.try_send(PlayerCmd.Play { track: move next_t, start_ms: next_s, crossfade: next_x })
                                     aborted = true
                                     break
                                 }
@@ -619,6 +634,7 @@ fn player_worker(
                                     skip_samples = 0
                                 }
                             }
+                            decoded_frames_since_base += (sample_count - sent) / 2
 
                             while sent < sample_count {
                                 while cmds.try_recv() is .Ok(next_cmd) {
@@ -636,6 +652,9 @@ fn player_worker(
                                             cur_eq_bands = move bands
                                             sp.set_eq(cur_eq_enabled, cur_eq_bands)
                                         }
+                                        PlayerCmd.SetCrossfadeReady { enabled } => {
+                                            can_crossfade = enabled
+                                        }
                                         PlayerCmd.TogglePause => {
                                             paused = !paused
                                             if paused { sp.pause() } else { sp.resume() }
@@ -648,6 +667,7 @@ fn player_worker(
                                                     seg_idx = next_seg
                                                     skip_samples = (skip_ms * sound.SAMPLE_RATE) / 1000 * 2
                                                     base_ms = clamped
+                                                    decoded_frames_since_base = 0
                                                     last_report_ms = 0
                                                     retried_seg = false
                                                     dec.flush()
@@ -659,8 +679,8 @@ fn player_worker(
                                                 }
                                             }
                                         }
-                                        PlayerCmd.Play { track: next_t, start_ms: next_s } => {
-                                            let _ = cmds.try_send(PlayerCmd.Play { track: move next_t, start_ms: next_s })
+                                        PlayerCmd.Play { track: next_t, start_ms: next_s, crossfade: next_x } => {
+                                            let _ = cmds.try_send(PlayerCmd.Play { track: move next_t, start_ms: next_s, crossfade: next_x })
                                             aborted = true
                                             break
                                         }
@@ -686,10 +706,50 @@ fn player_worker(
                                 }
                             }
                             if aborted || sought { break }
+
+                            if can_crossfade && total_ms >= 10000 {
+                                let decoded_ms = base_ms + (decoded_frames_since_base * 1000) / sound.SAMPLE_RATE
+                                if decoded_ms + xfade_ms >= total_ms {
+                                    let tail_pcm: Vec<f32> = []
+                                    // Finish decoding remaining bytes of current segment
+                                    while byte_off < seg_bytes.len() && tail_pcm.len() < max_tail_samples {
+                                        let (tf, tc) = dec.decode_step(seg_bytes[byte_off..seg_bytes.len()], mut pcm.items.slice_mut(0, pcm.len()))
+                                        if tc == 0 { break }
+                                        byte_off += tc
+                                        let sc = tf * 2
+                                        for k in 0..sc {
+                                            if tail_pcm.len() >= max_tail_samples { break }
+                                            tail_pcm.push(pcm[k])
+                                        }
+                                    }
+                                    // Decode remaining tail segments if any (capped at 4s)
+                                    while seg_idx < stream.segments.len() && tail_pcm.len() < max_tail_samples {
+                                        let tseg = stream.segments[seg_idx].clone()
+                                        seg_idx += 1
+                                        let tres = try { ytmusic.fetch_url(tseg.url, stream.user_agent)? }
+                                        let .Ok(tbytes) = move tres else { break }
+                                        let t_off: u64 = 0
+                                        while t_off < tbytes.len() && tail_pcm.len() < max_tail_samples {
+                                            let (tf, tc) = dec.decode_step(tbytes[t_off..tbytes.len()], mut pcm.items.slice_mut(0, pcm.len()))
+                                            if tc == 0 { break }
+                                            t_off += tc
+                                            let sc = tf * 2
+                                            for k in 0..sc {
+                                                if tail_pcm.len() >= max_tail_samples { break }
+                                                tail_pcm.push(pcm[k])
+                                            }
+                                        }
+                                    }
+                                    sp.begin_crossfade(tail_pcm, sound.CROSSFADE_MS)
+                                    let _ = events.try_send(Msg.TrackCrossfade)
+                                    crossfaded = true
+                                    break
+                                }
+                            }
                         }
-                        if aborted { break }
+                        if aborted || crossfaded { break }
                     }
-                    if !aborted && reached_eof {
+                    if !aborted && !crossfaded && reached_eof {
                         if decoded_any {
                             let _ = events.try_send(Msg.TrackFinished)
                         } else {
@@ -901,6 +961,7 @@ pub fn main() -> u8 {
         let logo_id = ui.ImageId.none()
         let last_preloaded_id = ""
         let last_media_key = ""
+        let last_xfade_ready = false
 
         let _ = MediaCtrl.init()
         defer MediaCtrl.shutdown()
@@ -1027,11 +1088,18 @@ pub fn main() -> u8 {
                 }
                 if std.mem.take(mut state.pending_play) is .Some(track) {
                     let start_ms = state.pending_play_start_ms
+                    let xfade = state.pending_play_crossfade
                     state.pending_play_start_ms = 0
+                    state.pending_play_crossfade = false
                     if covers.get_color(track.thumb_url) is .Some(col) {
                         state.accent = col
                     }
-                    let _ = player_ch.try_send(PlayerCmd.Play { track: move track, start_ms: start_ms })
+                    let _ = player_ch.try_send(PlayerCmd.Play { track: move track, start_ms: start_ms, crossfade: xfade })
+                }
+                let xfade_ready = state.repeat || !state.up_next.is_empty() || state.queue.len() > 1
+                if xfade_ready != last_xfade_ready {
+                    last_xfade_ready = xfade_ready
+                    let _ = player_ch.try_send(PlayerCmd.SetCrossfadeReady { enabled: xfade_ready })
                 }
                 if state.playing {
                     if !state.up_next.is_empty() {

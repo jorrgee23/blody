@@ -435,3 +435,124 @@ test "v0.3.0 volume wheel, playlist toast, clear search, and eq tick freeze" {
     on(mut s, Msg.ClearSearch, mut ui.Cmds.new<Msg>())
     assert(s.query.is_empty() && s.last_searched_query.is_empty() && s.song_results.is_empty())
 }
+
+test "v0.5.0 hover dwell menu, queue toggle, fullscreen play, and drag seek preview" {
+    let t1 = SavedTrack { id: "hd1", title: "Hover One", artist: "Artist", album: "Alb", duration_sec: 200, thumb_url: "" }
+    let t2 = SavedTrack { id: "hd2", title: "Hover Two", artist: "Artist", album: "Alb", duration_sec: 180, thumb_url: "" }
+    let s = State {}
+
+    // TrackHoverEnter schedules dwell and HoverDwellFire opens miniature hover_popup (not track_menu)
+    on(mut s, Msg.TrackHoverEnter { track: t1.clone(), x: 300.0, y: 200.0 }, mut ui.Cmds.new<Msg>())
+    let seq1 = s.hover_seq
+    assert(s.hover_track is .Some(ht) && ht.id == "hd1")
+    assert(s.hover_popup.is_none() && s.track_menu.is_none())
+
+    // Stale seq is ignored
+    on(mut s, Msg.HoverDwellFire { seq: seq1 - 1u64 }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup.is_none() && s.track_menu.is_none())
+
+    // TrackHoverLeave cancels pending dwell
+    on(mut s, Msg.TrackHoverLeave { track_id: "hd1" }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_track.is_none())
+    on(mut s, Msg.HoverDwellFire { seq: seq1 }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup.is_none())
+
+    // Re-enter and fire with matching seq opens miniature hover_popup at cursor coords
+    on(mut s, Msg.TrackHoverEnter { track: t2.clone(), x: 320.0, y: 240.0 }, mut ui.Cmds.new<Msg>())
+    let seq2 = s.hover_seq
+    on(mut s, Msg.HoverDwellFire { seq: seq2 }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup is .Some(hp) && hp.id == "hd2")
+    assert(s.hover_popup_x == 320.0 && s.hover_popup_y == 240.0)
+    assert(s.track_menu.is_none())
+
+    // Leaving the track row does NOT immediately destroy an already-open popup (allows moving cursor into it)
+    on(mut s, Msg.TrackHoverLeave { track_id: "hd2" }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup is .Some(hp_keep) && hp_keep.id == "hd2")
+
+    // Hovering a different song automatically dismisses the previous miniature popup
+    on(mut s, Msg.TrackHoverEnter { track: t1.clone(), x: 320.0, y: 290.0 }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup.is_none())
+    let seq3 = s.hover_seq
+    on(mut s, Msg.HoverDwellFire { seq: seq3 }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup is .Some(hp_new) && hp_new.id == "hd1")
+
+    // Leaving miniature popup closes it via CloseHoverPopup
+    on(mut s, Msg.CloseHoverPopup, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup.is_none())
+
+    // Right-click OpenTrackMenu closes hover_popup and opens full track_menu until CloseTrackMenu
+    on(mut s, Msg.HoverDwellFire { seq: s.hover_seq }, mut ui.Cmds.new<Msg>())
+    on(mut s, Msg.OpenTrackMenu { track: t2.clone() }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup.is_none())
+    assert(s.track_menu is .Some(tm) && tm.id == "hd2")
+    on(mut s, Msg.CloseTrackMenu, mut ui.Cmds.new<Msg>())
+    assert(s.track_menu.is_none())
+    assert(s.hover_track is .Some(ht2) && ht2.id == "hd1")
+    on(mut s, Msg.HoverDwellFire { seq: seq3 }, mut ui.Cmds.new<Msg>())
+    assert(s.hover_popup.is_none() && s.track_menu.is_none())
+
+    // Queue membership toggle via AddToQueue / is_in_up_next / RemoveTrackFromQueue
+    assert(!s.is_in_up_next(t1))
+    on(mut s, Msg.AddToQueue { track: t1.clone() }, mut ui.Cmds.new<Msg>())
+    assert(s.is_in_up_next(t1))
+    on(mut s, Msg.RemoveTrackFromQueue { track: t1.clone() }, mut ui.Cmds.new<Msg>())
+    assert(!s.is_in_up_next(t1))
+
+    // PlayTrackFullscreen starts track and opens fullscreen player
+    on(mut s, Msg.PlayTrackFullscreen { track: t1.clone() }, mut ui.Cmds.new<Msg>())
+    assert(s.now_playing is .Some(np) && np.id == "hd1")
+    assert(s.playing)
+    assert(s.fullscreen_player)
+    assert(!s.fs_show_lyrics)
+
+    // SeekDragPreview updates display ratio/elapsed without committing audio seek; Cancel & Permille clear it
+    s.duration_ms = 200000u64
+    s.elapsed_ms = 10000u64
+    on(mut s, Msg.SeekDragPreview { permille: 500u64 }, mut ui.Cmds.new<Msg>())
+    assert(s.drag_seek_ratio.is_some())
+    assert(display_progress_ratio(s) > 0.49 && display_progress_ratio(s) < 0.51)
+    assert(display_elapsed_ms(s) == 100000u64)
+    assert(s.elapsed_ms == 10000u64)
+    assert(s.pending_seek_ms.is_none())
+
+    on(mut s, Msg.SeekDragCancel, mut ui.Cmds.new<Msg>())
+    assert(s.drag_seek_ratio.is_none())
+    assert(display_elapsed_ms(s) == 10000u64)
+
+    on(mut s, Msg.SeekDragPreview { permille: 250u64 }, mut ui.Cmds.new<Msg>())
+    on(mut s, Msg.SeekPermille { permille: 250u64 }, mut ui.Cmds.new<Msg>())
+    assert(s.drag_seek_ratio.is_none())
+    assert(s.elapsed_ms == 50000u64)
+    assert(s.pending_seek_ms is .Some(ms) && ms == 50000u64)
+}
+
+test "TrackCrossfade enables crossfade playback while manual NextTrack cuts cleanly" {
+    let t1 = SavedTrack { id: "xf1", title: "One", artist: "A", album: "", duration_sec: 180, thumb_url: "" }
+    let t2 = SavedTrack { id: "xf2", title: "Two", artist: "B", album: "", duration_sec: 180, thumb_url: "" }
+    let t3 = SavedTrack { id: "xf3", title: "Three", artist: "C", album: "", duration_sec: 180, thumb_url: "" }
+    let s = State {}
+
+    on(mut s, Msg.PlayTrackWithQueue { track: t1.clone(), queue: [t1.clone(), t2.clone(), t3.clone()] }, mut ui.Cmds.new<Msg>())
+    assert(!s.pending_play_crossfade)
+
+    on(mut s, Msg.TrackCrossfade, mut ui.Cmds.new<Msg>())
+    assert(s.pending_play_crossfade)
+    assert(s.now_playing is .Some(np1) && np1.id == "xf2")
+
+    // Priority up_next also uses crossfade
+    on(mut s, Msg.AddToQueue { track: t3.clone() }, mut ui.Cmds.new<Msg>())
+    on(mut s, Msg.TrackCrossfade, mut ui.Cmds.new<Msg>())
+    assert(s.pending_play_crossfade)
+    assert(s.now_playing is .Some(np2) && np2.id == "xf3")
+
+    // Manual NextTrack resets crossfade to false
+    on(mut s, Msg.NextTrack, mut ui.Cmds.new<Msg>())
+    assert(!s.pending_play_crossfade)
+
+    // Repeat mode crossfades the same song cleanly
+    s.repeat = true
+    let cur_id = if s.now_playing is .Some(c) { c.id.clone() } else { "" }
+    on(mut s, Msg.TrackCrossfade, mut ui.Cmds.new<Msg>())
+    assert(s.pending_play_crossfade)
+    assert(s.now_playing is .Some(np3) && np3.id == cur_id)
+}

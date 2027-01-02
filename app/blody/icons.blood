@@ -288,3 +288,54 @@ pub fn icon_queue(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
         fill_rect_tri(mut c, s * 0.14, s * 0.75, s * 0.70, s * 0.85, color)
     }
 }
+
+/// Crisp centered Queue Remove icon (three lines + small minus/cross at bottom-right).
+pub fn icon_queue_remove(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        fill_rect_tri(mut c, s * 0.14, s * 0.22, s * 0.84, s * 0.32, color)
+        fill_rect_tri(mut c, s * 0.14, s * 0.46, s * 0.58, s * 0.56, color)
+        fill_rect_tri(mut c, s * 0.14, s * 0.70, s * 0.48, s * 0.80, color)
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: 0u32 }
+        c.line(pt(s * 0.62, s * 0.56), pt(s * 0.88, s * 0.82), st)
+        c.line(pt(s * 0.88, s * 0.56), pt(s * 0.62, s * 0.82), st)
+    }
+}
+
+/// Crisp centered Playlist Add icon (lines + plus sign at bottom-right).
+pub fn icon_playlist_add(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        fill_rect_tri(mut c, s * 0.14, s * 0.22, s * 0.84, s * 0.32, color)
+        fill_rect_tri(mut c, s * 0.14, s * 0.46, s * 0.62, s * 0.56, color)
+        fill_rect_tri(mut c, s * 0.14, s * 0.70, s * 0.48, s * 0.80, color)
+        // Plus sign at bottom-right
+        fill_rect_tri(mut c, s * 0.71, s * 0.52, s * 0.79, s * 0.86, color)
+        fill_rect_tri(mut c, s * 0.58, s * 0.65, s * 0.92, s * 0.73, color)
+    }
+}
+
+/// Crisp centered Album icon (geometric square sleeve with centered inner square).
+pub fn icon_album(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink: color, caps: 0u32 }
+        c.line(pt(s * 0.16, s * 0.16), pt(s * 0.84, s * 0.16), st)
+        c.line(pt(s * 0.84, s * 0.16), pt(s * 0.84, s * 0.84), st)
+        c.line(pt(s * 0.84, s * 0.84), pt(s * 0.16, s * 0.84), st)
+        c.line(pt(s * 0.16, s * 0.84), pt(s * 0.16, s * 0.16), st)
+        fill_rect_tri(mut c, s * 0.40, s * 0.40, s * 0.60, s * 0.60, color)
+    }
+}
+
+/// Crisp centered Artist icon (geometric head + shoulders silhouette).
+pub fn icon_artist(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.canvas(key, ui.Size.new(size, size)) { mut c, _ =>
+        let s = size
+        // Head (crisp square-ish diamond / oct block)
+        fill_rect_tri(mut c, s * 0.36, s * 0.16, s * 0.64, s * 0.44, color)
+        // Shoulders (sharp trapezoid)
+        c.tri_solid(pt(s * 0.18, s * 0.84), pt(s * 0.32, s * 0.54), pt(s * 0.68, s * 0.54), color, 0u32)
+        c.tri_solid(pt(s * 0.18, s * 0.84), pt(s * 0.68, s * 0.54), pt(s * 0.82, s * 0.84), color, 0u32)
+    }
+}

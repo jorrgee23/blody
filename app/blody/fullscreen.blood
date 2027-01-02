@@ -149,12 +149,13 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
 
     let side = std.f32.clamp(std.f32.min(s.win_w * 0.44, s.win_h * 0.48), 260.0, 440.0)
     let bar_w = std.f32.clamp(s.win_w * 0.50, 320.0, 660.0)
-    let raw_ratio: f32 = if s.duration_ms > 0 {
-        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    let raw_ratio = display_progress_ratio(s)
+    let is_seeking = s.drag_seek_ratio.is_some()
+    let progress_ratio = if is_seeking {
+        raw_ratio
     } else {
-        0.0
+        std.f32.clamp(v.spring("fs_prog_r", raw_ratio, motion.INSTANT), 0.0, 1.0)
     }
-    let progress_ratio = std.f32.clamp(v.spring("fs_prog_r", raw_ratio, motion.INSTANT), 0.0, 1.0)
     let mode_tick = s.fs_mode_tick
     let cur_tick = s.tick_count
     let allow_wheel = !s.fs_show_lyrics && cur_tick >= mode_tick + 6
@@ -177,9 +178,9 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                 // Large continuous progress bar (fixed Blody crimson palette)
                 v.row("fs_prog_row", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
                     v.col("fs_t_el_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .End }) { mut v =>
-                        v.text("fs_t_el", format_ms(s.elapsed_ms), st_time)
+                        v.text("fs_t_el", format_ms(display_elapsed_ms(s)), st_time)
                     }
-                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, c_crimson_bright(), true)
+                    draw_continuous_slider(mut v, "fs_prog", bar_w, progress_ratio, 12.0, 4.0, c_crimson_bright(), true, is_seeking)
                     v.col("fs_t_tot_b", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .Start }) { mut v =>
                         v.text("fs_t_tot", format_ms(s.duration_ms), st_time)
                     }
@@ -220,7 +221,7 @@ fn draw_fs_hero(s: State, t: SavedTrack, accent: ThemeColor, covers: Covers, mut
                             icon_volume(mut v, "fs_vol_ic", 17.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
                         }
                         let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
-                        draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, c_bone(), false)
+                        draw_continuous_slider(mut v, "fs_vol", 96.0, vol_ratio, 8.0, 3.0, c_bone(), false, false)
                         v.on_input { move ev =>
                             match ev.kind {
                                 .Wheel { dy, .. } => {
@@ -307,12 +308,13 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
     let st_time = v.style(ui.Style { color: .Some(c_muted()), font: font_mono() })
 
     let bar_w = std.f32.clamp(s.win_w * 0.26, 160.0, 340.0)
-    let raw_ratio: f32 = if s.duration_ms > 0 {
-        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    let raw_ratio = display_progress_ratio(s)
+    let is_seeking = s.drag_seek_ratio.is_some()
+    let progress_ratio = if is_seeking {
+        raw_ratio
     } else {
-        0.0
+        std.f32.clamp(v.spring("fs_m_prog_r", raw_ratio, motion.INSTANT), 0.0, 1.0)
     }
-    let progress_ratio = std.f32.clamp(v.spring("fs_m_prog_r", raw_ratio, motion.INSTANT), 0.0, 1.0)
 
     v.col("fs_mini_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
         v.row("fs_mini", ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, gap: 16.0, align: .Center, style: st_mini }) { mut v =>
@@ -343,9 +345,9 @@ fn draw_fs_mini_player(s: State, t: SavedTrack, accent: ThemeColor, covers: Cove
                     icon_next(mut v, "fs_m_next_ic", 15.0, c_fg())
                 }
                 v.col("fs_m_el_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .End }) { mut v =>
-                    v.text("fs_m_el", format_ms(s.elapsed_ms), st_time)
+                    v.text("fs_m_el", format_ms(display_elapsed_ms(s)), st_time)
                 }
-                draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, c_crimson_bright(), true)
+                draw_continuous_slider(mut v, "fs_m_prog", bar_w, progress_ratio, 9.0, 3.0, c_crimson_bright(), true, is_seeking)
                 v.col("fs_m_tot_b", ui.Box { w: .Fixed { pt: 40.0 }, h: .Hug, align: .Start }) { mut v =>
                     v.text("fs_m_tot", format_ms(s.duration_ms), st_time)
                 }

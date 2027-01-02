@@ -194,12 +194,12 @@ fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: 
     })
     let st_p_on = v.style(ui.Style { bg: .Some(c_crimson_bright()), radius: 0.0 })
     let st_p_off = v.style(ui.Style { bg: .Some(c_track_bg()), radius: 0.0 })
-    let raw_ratio: f32 = if s.now_playing.is_some() && s.duration_ms > 0 {
-        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    let raw_ratio = display_progress_ratio(s)
+    let ratio = if s.drag_seek_ratio.is_some() {
+        raw_ratio
     } else {
-        0.0
+        std.f32.clamp(v.spring("mn_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
     }
-    let ratio = std.f32.clamp(v.spring("mn_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
     let fill_w = ratio * mw
 
     v.col("mini_root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_bg }) { mut v =>
@@ -261,17 +261,17 @@ fn draw_mini_player_window(s: State, covers: Covers, accent: ThemeColor, mut v: 
                     v.rect("mn_off", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: st_p_off })
                 }
             }
-            v.on_input { move ev =>
-                match ev.kind {
-                    .Down { button: .Left, clicks: _ } => {
-                        if ev.rect.w > 1.0 {
-                            let r = std.f32.clamp(ev.x / ev.rect.w, 0.0, 1.0)
-                            ui.Reply.Send(Msg.SeekPermille { permille: (r * 1000.0 + 0.5).to_u64() })
-                        } else {
-                            ui.Reply.Take
-                        }
-                    }
-                    _ => ui.Reply.Pass
+        }
+        v.on_drag { e =>
+            match e.kind {
+                .Cancel => .Some(Msg.SeekDragCancel)
+                .End => {
+                    let r = std.f32.clamp(e.ratio_x(), 0.0, 1.0)
+                    .Some(Msg.SeekPermille { permille: (r * 1000.0 + 0.5).to_u64() })
+                }
+                _ => {
+                    let r = std.f32.clamp(e.ratio_x(), 0.0, 1.0)
+                    .Some(Msg.SeekDragPreview { permille: (r * 1000.0 + 0.5).to_u64() })
                 }
             }
         }
@@ -483,6 +483,43 @@ fn draw_like_btn(mut v: ui.View<Msg>, key: str, liked: bool, _accent: ThemeColor
     }
 }
 
+pub fn attach_track_row_hover_and_menu(s: State, track: SavedTrack, mut v: ui.View<Msg>) {
+    v.on_right_click(Msg.OpenTrackMenu { track: track.clone() })
+    let already_hovered = if s.hover_track is .Some(ht) {
+        SavedTrack.same_song(ht, track)
+    } else {
+        false
+    }
+    let menu_open = s.track_menu.is_some()
+    let popup_open = s.hover_popup.is_some()
+    let hx = s.hover_cursor_x
+    let hy = s.hover_cursor_y
+    let t_q = track.clone()
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev =>
+        match ev.kind {
+            .Move => {
+                let wx = ev.rect.x + ev.x
+                let wy = ev.rect.y + ev.y
+                if !already_hovered && !menu_open {
+                    ui.Reply.Send(Msg.TrackHoverEnter { track: t_q.clone(), x: wx, y: wy })
+                } else if already_hovered && !menu_open && !popup_open && (std.f32.abs(wx - hx) > 28.0 || std.f32.abs(wy - hy) > 16.0) {
+                    ui.Reply.Send(Msg.TrackHoverMove { x: wx, y: wy })
+                } else {
+                    ui.Reply.Pass
+                }
+            }
+            .Leave => {
+                if already_hovered {
+                    ui.Reply.Send(Msg.TrackHoverLeave { track_id: t_q.id.clone() })
+                } else {
+                    ui.Reply.Pass
+                }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
 fn draw_track_more_btn(mut v: ui.View<Msg>, key: str, track: SavedTrack, size: f32) {
     let st_box = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
@@ -548,7 +585,8 @@ fn dedupe_tracks(tracks: [SavedTrack]) -> Vec<SavedTrack> {
 }
 
 fn draw_track_table(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>, prefix: str, tracks: [SavedTrack], album_mode: bool) {
-    let show_album = !album_mode && s.win_w >= 860.0
+    let main_w = s.win_w - 220.0 - (if s.show_queue { 344.0 } else { 0.0 })
+    let show_album = !album_mode && main_w >= 640.0
     let st_hdr_lbl = v.style(ui.Style { color: .Some(c_dim()), font: font_caps() })
     let st_sep = v.style(ui.Style { bg: .Some(c_hairline()), radius: 0.0 })
     let st_row = v.style(ui.Style {
@@ -612,13 +650,6 @@ fn draw_track_table(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
                     } else {
                         v.on_click(Msg.PlayTrack { track: t.clone() })
                     }
-                    let t_q = t.clone()
-                    v.on_input { move ev =>
-                        match ev.kind {
-                            .Down { button: .Right, clicks: _ } => ui.Reply.Send(Msg.OpenTrackMenu { track: t_q.clone() })
-                            _ => ui.Reply.Pass
-                        }
-                    }
                     v.rect("${prefix}_bar_$i", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: if is_cur { st_bar_on } else { st_bar_off } })
                     v.col("${prefix}_num_$i", ui.Box { w: .Fixed { pt: 32.0 }, h: .Hug, align: .End }) { mut v =>
                         if is_cur {
@@ -650,6 +681,7 @@ fn draw_track_table(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View
                         draw_track_more_btn(mut v, "${prefix}_more_$i", t, 28.0)
                     }
                 }
+                attach_track_row_hover_and_menu(s, t, mut v)
             }
         }
     }
@@ -691,6 +723,13 @@ fn draw_playlist_mosaic(mut v: ui.View<Msg>, covers: Covers, key: str, tracks: [
     }
 }
 
+pub fn grid_card_cover_side(s: State, cols: u64, gap: f32, pad_x: f32, card_pad: f32, max_side: f32) -> f32 {
+    let q_w: f32 = if s.show_queue { 344.0 } else { 0.0 }
+    let main_w = std.f32.max(260.0, s.win_w - 220.0 - q_w)
+    let inner_w = main_w - pad_x * 2.0 - gap * (cols - 1).to_f32() - 14.0
+    std.f32.clamp(inner_w / cols.to_f32() - card_pad * 2.0, 96.0, max_side)
+}
+
 fn draw_album_grid(s: State, covers: Covers, mut v: ui.View<Msg>, prefix: str, albums: [SavedAlbum]) {
     let st_card = v.style(ui.Style {
         bg: .Some(c_surface())
@@ -698,11 +737,13 @@ fn draw_album_grid(s: State, covers: Covers, mut v: ui.View<Msg>, prefix: str, a
         border_w: 0.0
         radius: 0.0
         pad: ui.Insets.all(12.0)
+        clip_children: true
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
     let st_title = v.style(ui.Style { color: .Some(c_fg()), font: font_card_title() })
     let st_meta = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
+    let cov_side = grid_card_cover_side(s, 4u64, 16.0, 24.0, 12.0, 198.0)
 
     let cols: Vec<ui.GridTrack> = [
         ui.GridTrack.Fr { n: 1.0 },
@@ -717,7 +758,7 @@ fn draw_album_grid(s: State, covers: Covers, mut v: ui.View<Msg>, prefix: str, a
                 let a = albums[i]
                 v.col("${prefix}_card_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: st_card }) { mut v =>
                     v.on_click(Msg.OpenAlbum { album: a.clone() })
-                    draw_cover(mut v, covers, "${prefix}_cov_$i", a.thumb_url, 198.0)
+                    draw_cover(mut v, covers, "${prefix}_cov_$i", a.thumb_url, cov_side)
                     v.col("${prefix}_info_$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                         v.text("${prefix}_t_$i", a.title, st_title)
                         let sub = if a.year.is_empty() { a.artist.clone() } else { "${a.artist}  •  ${a.year}" }
@@ -760,6 +801,7 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
         border_w: 0.0
         radius: 0.0
         pad: ui.Insets.all(12.0)
+        clip_children: true
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
@@ -1068,13 +1110,14 @@ fn draw_main(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<Msg>) 
                             ui.GridTrack.Fr { n: 1.0 },
                             ui.GridTrack.Fr { n: 1.0 },
                         ]
+                        let pl_side = grid_card_cover_side(s, 4u64, 16.0, 24.0, 12.0, 180.0)
                         v.scroll("pls_scroll", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.xy(24.0, 14.0) }) { mut v =>
                             v.grid("pls_grid", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, cols) { mut v =>
                                 for i in 0..s.library.playlists.len() {
                                     let pl = s.library.playlists[i]
                                     v.col("plc_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: st_pl_card }) { mut v =>
                                         v.on_click(Msg.OpenPlaylist { index: i })
-                                        draw_playlist_mosaic(mut v, covers, "plc_mos_$i", pl.tracks, 180.0)
+                                        draw_playlist_mosaic(mut v, covers, "plc_mos_$i", pl.tracks, pl_side)
                                         v.col("plc_info_$i", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                                             v.text("plc_t_$i", pl.name, st_card_title)
                                             v.text("plc_c_$i", "${pl.tracks.len()} canciones", st_muted)
@@ -1149,8 +1192,9 @@ fn draw_continuous_slider(
     track_h: f32,
     fill_color: ui.Color,
     send_seek: bool,
+    dragging: bool,
 ) {
-    let hov = v.hover_within(v.scope_id().child(key))
+    let hov = dragging || v.hover_within(v.scope_id().child(key))
     let h_t = std.f32.clamp(v.spring("${key}_hov", if hov { 1.0 } else { 0.0 }, motion.SWIFT), 0.0, 1.0)
     let dyn_track_h = track_h + 2.0 * h_t
     let dyn_thumb = std.f32.max(2.0, thumb_size * (0.35 + 0.65 * h_t))
@@ -1177,7 +1221,7 @@ fn draw_continuous_slider(
             }
             v.rect("${key}_off", ui.Box { w: .Fill, h: .Fixed { pt: dyn_track_h }, style: st_track })
         }
-        // Crisp square thumb indicator (fades and grows smoothly on hover)
+        // Crisp square thumb indicator (fades and grows smoothly on hover or drag)
         v.row("${key}_h", ui.Box {
             w: .Fill
             h: .Fill
@@ -1187,45 +1231,29 @@ fn draw_continuous_slider(
             v.decorative()
             v.rect("${key}_k", ui.Box { w: .Fixed { pt: dyn_thumb }, h: .Fixed { pt: dyn_thumb }, style: st_thumb })
         }
-        // Exact click-to-seek / click-to-set
-        v.on_input { move ev =>
-            match ev.kind {
-                .Down { button: .Left, clicks: _ } => {
-                    if ev.rect.w > 1.0 {
-                        let r = std.f32.clamp(ev.x / ev.rect.w, 0.0, 1.0)
-                        let pm = (r * 1000.0 + 0.5).to_u64()
-                        if send_seek {
-                            ui.Reply.Send(Msg.SeekPermille { permille: pm })
-                        } else {
-                            ui.Reply.Send(Msg.SetVolumePermille { permille: pm })
-                        }
-                    } else {
-                        ui.Reply.Take
-                    }
-                }
-                _ => ui.Reply.Pass
+    }
+    // Continuous click + drag across the entire bar (attached after stack closes)
+    v.on_drag { e =>
+        match e.kind {
+            .Cancel => {
+                if send_seek { .Some(Msg.SeekDragCancel) } else { .None }
             }
-        }
-        // Smooth drag-to-seek on release
-        v.on_drag { e =>
-            match e.kind {
-                .Cancel => .None
-                .End => {
-                    let r = std.f32.clamp(e.ratio_x(), 0.0, 1.0)
-                    let pm = (r * 1000.0 + 0.5).to_u64()
-                    if send_seek {
-                        .Some(Msg.SeekPermille { permille: pm })
-                    } else {
-                        .Some(Msg.SetVolumePermille { permille: pm })
-                    }
+            .End => {
+                let r = std.f32.clamp(e.ratio_x(), 0.0, 1.0)
+                let pm = (r * 1000.0 + 0.5).to_u64()
+                if send_seek {
+                    .Some(Msg.SeekPermille { permille: pm })
+                } else {
+                    .Some(Msg.SetVolumePermille { permille: pm })
                 }
-                _ => {
-                    if send_seek {
-                        .None
-                    } else {
-                        let r = std.f32.clamp(e.ratio_x(), 0.0, 1.0)
-                        .Some(Msg.SetVolumePermille { permille: (r * 1000.0 + 0.5).to_u64() })
-                    }
+            }
+            _ => {
+                let r = std.f32.clamp(e.ratio_x(), 0.0, 1.0)
+                let pm = (r * 1000.0 + 0.5).to_u64()
+                if send_seek {
+                    .Some(Msg.SeekDragPreview { permille: pm })
+                } else {
+                    .Some(Msg.SetVolumePermille { permille: pm })
                 }
             }
         }
@@ -1298,6 +1326,7 @@ fn draw_queue_panel(s: State, accent: ThemeColor, covers: Covers, open_t: f32, m
                         v.text("q_np_a", np.artist, st_a)
                     }
                 }
+                attach_track_row_hover_and_menu(s, np, mut v)
             }
 
             let start_i = if s.now_playing.is_some() { s.queue_index + 1 } else { 0 }
@@ -1354,6 +1383,7 @@ fn draw_queue_panel(s: State, accent: ThemeColor, covers: Covers, open_t: f32, m
                                         }
                                     }
                                 }
+                                attach_track_row_hover_and_menu(s, qt, mut v)
                             }
                         }
                     }
@@ -1392,6 +1422,7 @@ fn draw_queue_panel(s: State, accent: ThemeColor, covers: Covers, open_t: f32, m
                                         }
                                     }
                                 }
+                                attach_track_row_hover_and_menu(s, qt, mut v)
                             }
                         }
                     }
@@ -1401,9 +1432,109 @@ fn draw_queue_panel(s: State, accent: ThemeColor, covers: Covers, open_t: f32, m
     }
 }
 
+fn draw_hover_popup_overlay(s: State, mut v: ui.View<Msg>) {
+    if s.track_menu.is_some() {
+        return
+    }
+    let .Some(t) = s.hover_popup else { return }
+    let liked = s.library.is_liked_track(t)
+    let in_queue = s.is_in_up_next(t)
+
+    let pop_w: f32 = 224.0
+    let pop_h: f32 = 148.0
+    let raw_x = if s.hover_popup_x + pop_w + 18.0 > s.win_w {
+        s.hover_popup_x - pop_w - 8.0
+    } else {
+        s.hover_popup_x + 12.0
+    }
+    let raw_y = if s.hover_popup_y + pop_h + 100.0 > s.win_h {
+        s.hover_popup_y - pop_h - 4.0
+    } else {
+        s.hover_popup_y + 8.0
+    }
+    let px = std.f32.clamp(raw_x, 12.0, std.f32.max(12.0, s.win_w - pop_w - 12.0))
+    let py = std.f32.clamp(raw_y, 44.0, std.f32.max(44.0, s.win_h - pop_h - 96.0))
+
+    let st_wrap = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        overlay: true
+        blocks_input: false
+        radius: 0.0
+    })
+    let st_card = v.style(ui.Style {
+        bg: .Some(c_surface())
+        border_w: 1.0
+        border: .Some(c_hairline())
+        radius: 0.0
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.55
+    })
+    let st_accent_bar = v.style(ui.Style { bg: .Some(c_crimson_bright()), radius: 0.0 })
+    let st_row = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(c_surface_hover())
+        border_w: 0.0
+        radius: 0.0
+        pad: ui.Insets.xy(10.0, 7.0)
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    let st_lbl = v.style(ui.Style { color: .Some(c_fg()), font: font_small() })
+    let st_lbl_on = v.style(ui.Style { color: .Some(c_crimson_bright()), font: font_small() })
+
+    v.col("hp_wrap", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Start
+        justify: .Start
+        pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0, specified: true }
+        style: st_wrap
+    }) { mut v =>
+        v.row("hp_card", ui.Box { w: .Fixed { pt: pop_w }, h: .Hug, gap: 0.0, style: st_card }) { mut v =>
+            v.rect("hp_bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: st_accent_bar })
+            v.col("hp_list", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+                v.row("hp_aq", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center, style: st_row }) { mut v =>
+                    if in_queue {
+                        v.on_click(Msg.RemoveTrackFromQueue { track: t.clone() })
+                        icon_queue_remove(mut v, "hp_aq_ic", 13.0, c_crimson_bright())
+                        v.text("hp_aq_t", "Quitar de la cola", st_lbl_on)
+                    } else {
+                        v.on_click(Msg.AddToQueue { track: t.clone() })
+                        icon_queue(mut v, "hp_aq_ic", 13.0, c_bone())
+                        v.text("hp_aq_t", "Añadir a la cola", st_lbl)
+                    }
+                }
+                v.row("hp_pl", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center, style: st_row }) { mut v =>
+                    v.on_click(Msg.OpenTrackMenu { track: t.clone() })
+                    icon_playlist_add(mut v, "hp_pl_ic", 13.0, c_bone())
+                    v.text("hp_pl_t", "Añadir a playlist", st_lbl)
+                }
+                v.row("hp_lk", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center, style: st_row }) { mut v =>
+                    v.on_click(Msg.ToggleLike { track: t.clone() })
+                    icon_heart(mut v, "hp_lk_ic", 13.0, if liked { c_crimson_bright() } else { c_bone() }, liked)
+                    v.text("hp_lk_t", if liked { "Quitar me gusta" } else { "Darle me gusta" }, if liked { st_lbl_on } else { st_lbl })
+                }
+                v.row("hp_fs", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center, style: st_row }) { mut v =>
+                    v.on_click(Msg.PlayTrackFullscreen { track: t.clone() })
+                    icon_expand(mut v, "hp_fs_ic", 13.0, c_bone())
+                    v.text("hp_fs_t", "Pantalla completa", st_lbl)
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Leave)) { move ev =>
+            match ev.kind {
+                .Leave => ui.Reply.Send(Msg.CloseHoverPopup)
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+}
+
 fn draw_track_menu_overlay(s: State, covers: Covers, accent: ThemeColor, mut v: ui.View<Msg>) {
     let .Some(t) = s.track_menu else { return }
     let liked = s.library.is_liked_track(t)
+    let in_queue = s.is_in_up_next(t)
     let st_backdrop = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0, 0, 0, 0.62))
         overlay: true
@@ -1420,22 +1551,23 @@ fn draw_track_menu_overlay(s: State, covers: Covers, accent: ThemeColor, mut v: 
     let st_t = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
     let st_a = v.style(ui.Style { color: .Some(c_muted()), font: font_small() })
     let st_sep = v.style(ui.Style { bg: .Some(c_hairline()), radius: 0.0 })
-    let st_act = v.style(ui.Style {
+    let st_act_row = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(c_surface_hover())
         border_w: 0.0
         radius: 0.0
-        pad: ui.Insets.xy(12.0, 10.0)
-        color: .Some(c_fg())
-        font: font_bold()
+        pad: ui.Insets.xy(10.0, 9.0)
         animate: true
         transition: .Curve(motion.SWIFT.enter)
     })
+    let st_act_lbl = v.style(ui.Style { color: .Some(c_fg()), font: font_bold() })
+    let st_act_lbl_on = v.style(ui.Style { color: .Some(c_crimson_bright()), font: font_bold() })
+    let st_pl_hdr = v.style(ui.Style { color: .Some(c_dim()), font: font_caps() })
 
     v.col("tm_backdrop", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st_backdrop }) { mut v =>
         v.on_click(Msg.CloseTrackMenu)
-        v.col("tm_modal", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 8.0, style: st_modal }) { mut v =>
-            v.row("tm_hdr", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.col("tm_modal", ui.Box { w: .Fixed { pt: 356.0 }, h: .Hug, gap: 4.0, style: st_modal }) { mut v =>
+            v.row("tm_hdr", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0, specified: true } }) { mut v =>
                 draw_cover(mut v, covers, "tm_cov", t.thumb_url, 48.0)
                 v.col("tm_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     v.text("tm_t", t.title, st_t)
@@ -1444,26 +1576,76 @@ fn draw_track_menu_overlay(s: State, covers: Covers, accent: ThemeColor, mut v: 
                 v.button_box("tm_x", "✕", .Hug, .Hug, btn_style(mut v, false, accent), Msg.CloseTrackMenu)
             }
             v.rect("tm_sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
-            v.button_box("tm_pn", "Reproducir a continuación", .Fill, .Hug, st_act, Msg.PlayNext { track: t.clone() })
-            v.button_box("tm_aq", "Añadir a la cola", .Fill, .Hug, st_act, Msg.AddToQueue { track: t.clone() })
+
+            // Dynamic queue toggle
+            v.row("tm_aq", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                if in_queue {
+                    v.on_click(Msg.RemoveTrackFromQueue { track: t.clone() })
+                    icon_queue_remove(mut v, "tm_aq_ic", 14.0, c_crimson_bright())
+                    v.text("tm_aq_t", "Quitar de la cola", st_act_lbl_on)
+                } else {
+                    v.on_click(Msg.AddToQueue { track: t.clone() })
+                    icon_queue(mut v, "tm_aq_ic", 14.0, c_bone())
+                    v.text("tm_aq_t", "Añadir a la cola", st_act_lbl)
+                }
+            }
+
+            // Play next
+            v.row("tm_pn", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                v.on_click(Msg.PlayNext { track: t.clone() })
+                icon_play(mut v, "tm_pn_ic", 14.0, c_bone())
+                v.text("tm_pn_t", "Reproducir a continuación", st_act_lbl)
+            }
+
+            // Dynamic like toggle
+            v.row("tm_lk", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                v.on_click(Msg.ToggleLike { track: t.clone() })
+                icon_heart(mut v, "tm_lk_ic", 14.0, if liked { c_crimson_bright() } else { c_bone() }, liked)
+                v.text("tm_lk_t", if liked { "Quitar me gusta" } else { "Darle me gusta" }, if liked { st_act_lbl_on } else { st_act_lbl })
+            }
+
+            // Fullscreen player
+            v.row("tm_fs", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                v.on_click(Msg.PlayTrackFullscreen { track: t.clone() })
+                icon_expand(mut v, "tm_fs_ic", 14.0, c_bone())
+                v.text("tm_fs_t", "Poner en pantalla completa", st_act_lbl)
+            }
+
             if !t.album.is_empty() {
-                v.button_box("tm_al", "Ir al álbum", .Fill, .Hug, st_act, Msg.OpenAlbumByName { title: t.album.clone(), artist: t.artist.clone(), thumb_url: t.thumb_url.clone() })
+                v.row("tm_al", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                    v.on_click(Msg.OpenAlbumByName { title: t.album.clone(), artist: t.artist.clone(), thumb_url: t.thumb_url.clone() })
+                    icon_album(mut v, "tm_al_ic", 14.0, c_muted())
+                    v.text("tm_al_t", "Ir al álbum", st_act_lbl)
+                }
             }
             if !t.artist.is_empty() {
-                v.button_box("tm_ar", "Ir al artista", .Fill, .Hug, st_act, Msg.OpenArtistByName { name: t.artist.clone() })
+                v.row("tm_ar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                    v.on_click(Msg.OpenArtistByName { name: t.artist.clone() })
+                    icon_artist(mut v, "tm_ar_ic", 14.0, c_muted())
+                    v.text("tm_ar_t", "Ir al artista", st_act_lbl)
+                }
             }
-            let lk_lbl = if liked { "Quitar de Me gustas" } else { "Añadir a Me gustas" }
-            v.button_box("tm_lk", lk_lbl, .Fill, .Hug, st_act, Msg.ToggleLike { track: t.clone() })
+
             v.rect("tm_sep2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_sep })
-            let st_pl_hdr = v.style(ui.Style { color: .Some(c_dim()), font: font_caps() })
-            v.text("tm_pl_h", "AÑADIR A PLAYLIST", st_pl_hdr)
+            v.row("tm_pl_hrow", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 6.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
+                icon_playlist_add(mut v, "tm_pl_hic", 13.0, c_dim())
+                v.text("tm_pl_h", "AÑADIR A PLAYLIST", st_pl_hdr)
+            }
             if s.library.playlists.is_empty() {
-                v.button_box("tm_pl_new", "+ Crear primera lista", .Fill, .Hug, st_act, Msg.GoPlaylists)
+                v.row("tm_pl_new", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                    v.on_click(Msg.GoPlaylists)
+                    icon_playlist_add(mut v, "tm_pl_nic", 14.0, c_bone())
+                    v.text("tm_pl_nt", "Crear primera lista", st_act_lbl)
+                }
             } else {
                 v.scroll("tm_pl_scroll", ui.Box { w: .Fill, h: .Hug, max_h: 150.0, gap: 2.0 }) { mut v =>
                     for pi in 0..s.library.playlists.len() {
                         let pl = s.library.playlists[pi]
-                        v.button_box("tm_pl_$pi", "+  ${pl.name}", .Fill, .Hug, st_act, Msg.AddTrackToPlaylist { index: pi, track: t.clone() })
+                        v.row("tm_pl_$pi", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st_act_row }) { mut v =>
+                            v.on_click(Msg.AddTrackToPlaylist { index: pi, track: t.clone() })
+                            icon_playlist_add(mut v, "tm_pl_ic_$pi", 14.0, c_muted())
+                            v.text("tm_pl_t_$pi", pl.name, st_act_lbl)
+                        }
                     }
                 }
             }
@@ -1562,12 +1744,13 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
         transition: .Curve(motion.SWIFT.enter)
     })
 
-    let raw_ratio: f32 = if s.duration_ms > 0 {
-        std.f32.clamp(s.elapsed_ms.to_f32() / s.duration_ms.to_f32(), 0.0, 1.0)
+    let raw_ratio = display_progress_ratio(s)
+    let is_seeking = s.drag_seek_ratio.is_some()
+    let progress_ratio = if is_seeking {
+        raw_ratio
     } else {
-        0.0
+        std.f32.clamp(v.spring("bar_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
     }
-    let progress_ratio = std.f32.clamp(v.spring("bar_prog", raw_ratio, motion.INSTANT), 0.0, 1.0)
     // Compute exact available center progress line width from live window width
     let raw_bar_w = s.win_w - 40.0 - 300.0 - 268.0 - 36.0 - 112.0
     let bar_w = if raw_bar_w < 140.0 { 140.0 } else { raw_bar_w }
@@ -1652,9 +1835,9 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                 }
                 v.row("prog_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
                     v.col("t_el_box", ui.Box { w: .Fixed { pt: 42.0 }, h: .Hug, align: .End }) { mut v =>
-                        v.text("t_el", format_ms(s.elapsed_ms), st_time)
+                        v.text("t_el", format_ms(display_elapsed_ms(s)), st_time)
                     }
-                    draw_continuous_slider(mut v, "prog_bar", bar_w, progress_ratio, 10.0, 3.0, c_crimson_bright(), true)
+                    draw_continuous_slider(mut v, "prog_bar", bar_w, progress_ratio, 10.0, 3.0, c_crimson_bright(), true, is_seeking)
                     v.col("t_tot_box", ui.Box { w: .Fixed { pt: 42.0 }, h: .Hug, align: .Start }) { mut v =>
                         v.text("t_tot", format_ms(s.duration_ms), st_time)
                     }
@@ -1683,7 +1866,7 @@ fn draw_player_bar(s: State, accent: ThemeColor, covers: Covers, mut v: ui.View<
                         icon_volume(mut v, "ic_vol", 16.0, if is_muted { c_crimson_bright() } else { c_muted() }, is_muted)
                     }
                     let vol_ratio: f32 = if s.muted { 0.0 } else { std.f32.clamp(s.volume, 0.0, 1.0) }
-                    draw_continuous_slider(mut v, "vol_bar", 98.0, vol_ratio, 8.0, 3.0, c_bone(), false)
+                    draw_continuous_slider(mut v, "vol_bar", 98.0, vol_ratio, 8.0, 3.0, c_bone(), false, false)
                     v.on_input { move ev =>
                         match ev.kind {
                             .Wheel { dy, .. } => {
@@ -1747,7 +1930,7 @@ fn draw_shortcuts_overlay(s: State, accent: ThemeColor, keys_t: f32, mut v: ui.V
                 ("M", "Silenciar / Activar sonido"),
                 ("S  /  R", "Aleatorio / Repetir"),
                 ("Q", "Mostrar / ocultar cola de reproducción"),
-                ("Clic der. / ⋯", "Añadir a la cola / Reproducir a continuación"),
+                ("Mantener / Clic der. / ⋯", "Abrir acciones (cola, playlist, me gusta...)"),
                 ("Ctrl + L  o  /", "Ir a Búsqueda"),
                 ("Ctrl + 1 / 2 / 3 / 4", "Búsqueda / Me gustas / Explorar / Listas"),
                 ("Ctrl + 6", "Recientes"),
@@ -1846,6 +2029,9 @@ pub fn draw(s: State, covers: Covers, logo_id: ui.ImageId, mut v: ui.View<Msg>) 
         }
         if s.show_shortcuts || keys_t > 0.01 {
             draw_shortcuts_overlay(s, player_accent, keys_t, mut v)
+        }
+        if s.hover_popup.is_some() && s.track_menu.is_none() {
+            draw_hover_popup_overlay(s, mut v)
         }
         if s.track_menu.is_some() {
             draw_track_menu_overlay(s, covers, player_accent, mut v)
